@@ -1,14 +1,17 @@
-import structlog
-import time
-import socket
 import logging
+import socket
+import time
 from typing import Any, Dict
-from tenacity import retry, stop_after_attempt, wait_fixed, before_sleep_log
-from fabric import Connection, Config
-from paramiko.ssh_exception import SSHException
+
+import structlog
+from fabric import Connection
 from invoke.exceptions import CommandTimedOut, ThreadException
+from paramiko.ssh_exception import SSHException
+from tenacity import before_sleep_log, retry, stop_after_attempt, wait_fixed
+
 from pytest_mes_core.config import SshTargetConfig
-from pytest_mes_core.transports.base import CommandResult, TransportConnectionError, TransportTimeoutError
+from pytest_mes_core.transports.base import CommandResult, TransportConnectionError
+
 logger = structlog.get_logger('mes_core.transports.ssh')
 
 # Silence noisy external libraries
@@ -49,6 +52,18 @@ class EphemeralSSHClient:
         """Required by DutTransport Contract."""
         return self.conn is not None and self.conn.is_connected
 
+    def _close_half_open_client(self) -> None:
+        """Close Paramiko's underlying Transport/socket when Fabric left self.conn.transport=None."""
+        if self.conn is None:
+            return
+        client = getattr(self.conn, 'client', None)
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+        self.conn.transport = None
+
     @retry(stop=stop_after_attempt(10), wait=wait_fixed(2.0), reraise=True, before_sleep=before_sleep_log(logger, logging.DEBUG))
     def connect(self) -> None:
         """
@@ -59,9 +74,13 @@ class EphemeralSSHClient:
             return
         logger.debug('polling_ip_address_port_for_openssh_daemon', ip_address=self.ip_address, port=self.cfg.port)
         try:
+            # Clear cached host keys so reflashing or swapping DUTs on the same IP does not trigger BadHostKeyException.
+            if getattr(self.conn, 'client', None) is not None:
+                self.conn.client.get_host_keys().clear()
             self.conn.open()
             logger.info('successfully_authenticated_with_ip_address_as_user', ip_address=self.ip_address, user=self.cfg.user)
         except Exception as e:
+            self._close_half_open_client()
             logger.debug('connection_refused_auth_failed_retrying_e', e=e)
             raise TransportConnectionError(f'Failed to connect to OpenSSH daemon: {e}')
 
@@ -73,6 +92,7 @@ class EphemeralSSHClient:
                 self.conn.close()
             except Exception as e:
                 logger.debug('teardown_exception_safe_to_ignore_e', e=e)
+        self._close_half_open_client()
 
 
 
@@ -106,6 +126,7 @@ class EphemeralSSHClient:
         # MUST pop before self.conn.run(**kwargs) below -- fabric raises TypeError
         # on any kwarg it doesn't recognize.
         sensitive = bool(kwargs.pop('sensitive', False))
+        kwargs.pop('expected_prompt', None)
         log_cmd = '********' if sensitive else (cmd if len(cmd) < 256 else cmd[:253] + '...')
         escaped_cmd = log_cmd.replace("'", "'\\''")
         if getattr(self.cfg, 'forensic_journaling', False):
@@ -120,7 +141,7 @@ class EphemeralSSHClient:
         try:
             res = self.conn.run(wrapped_cmd, timeout=timeout_s, **kwargs)
             duration = round(time.perf_counter() - t0, 3)
-            if not res.ok and ('closed' in str(res.stderr).lower() or res.exited == -1):
+            if not res.ok and (res.exited is None or res.exited == -1):
                 self.disconnect()
                 err_msg = 'SSH Socket silently closed during execution.'
                 logger.critical('fatal_err_msg', err_msg=err_msg)

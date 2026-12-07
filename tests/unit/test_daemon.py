@@ -1,9 +1,10 @@
-import anyio
-import functools
-import pytest
 import logging
 import time
+
+import pytest
+
 from pytest_mes_core.utils.daemon import DaemonProcess, DaemonStartupError
+
 
 @pytest.fixture
 def anyio_backend():

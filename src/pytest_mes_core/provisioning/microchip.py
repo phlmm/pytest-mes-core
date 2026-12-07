@@ -1,11 +1,17 @@
 import time
-import structlog
-import logging
 from pathlib import Path
 from typing import List, Optional
-from pytest_mes_core.provisioning.base import BaseProvisioner, ProvisioningError, ImageVerificationError, SiliconLockError
+
+import structlog
+
 from pytest_mes_core.host_adapters.microchip import HostPickitAdapter
-from pytest_mes_core.utils.process import LiveProcess, ProcessTimeoutError, ProcessExecutionError
+from pytest_mes_core.provisioning.base import (
+    BaseProvisioner,
+    ImageVerificationError,
+    ProvisioningError,
+    SiliconLockError,
+)
+from pytest_mes_core.utils.process import LiveProcess, ProcessExecutionError, ProcessTimeoutError
 
 logger = structlog.get_logger('mes_core.provisioning.microchip')
 
@@ -31,6 +37,14 @@ class MicrochipIpeProvisioner(BaseProvisioner):
         self.extra_flags = extra_flags or []
         self.retries = retries
 
+    @staticmethod
+    def _safe_export_log(process: LiveProcess, artifact_dir: Path) -> Optional[Path]:
+        try:
+            return process.export_log(artifact_dir)
+        except OSError as e:
+            logger.warning('icsp_export_log_failed', error=str(e))
+            return None
+
     def _execute_flash(self, cmd: List[str], execution_cwd: Optional[Path]) -> bool:
         """Executes a single invocation of IPECMD and analyzes the outcome."""
         try:
@@ -39,48 +53,48 @@ class MicrochipIpeProvisioner(BaseProvisioner):
             artifact_dir = Path('/tmp/mes_artifacts')
 
             if 'no voltage has been detected on vdd' in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_target_is_unpowered_add_w3_3_to_extra_flags_or_power_the_board_trace_log_path', log_path=log_path)
                 raise ProvisioningError('Target VDD missing. ICSP refused to connect. Ensure target is energized or add -W3.3 to extra_flags.')
 
             if 'target device was not found' in stdout_lower or 'target silicon not detected' in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_pickit_could_not_detect_the_device_pogo_pin_failure_trace_saved_to_log_path', device=self.device, log_path=log_path)
                 raise ProvisioningError(f"Target silicon '{self.device}' not detected. Check physical ICSP connections and VDD.")
 
             if 'verify failed' in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_flash_verify_failed_bad_sector_or_noisy_clock_line_trace_log_path', log_path=log_path)
                 raise ImageVerificationError('ICSP readback verification failed.')
 
             if 'protected' in stdout_lower or 'code protect' in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_silicon_is_read_write_protected_trace_saved_to_log_path', log_path=log_path)
                 raise SiliconLockError('PIC Configuration Bits are locked. Cannot flash.')
 
             if 'could not find a tool with the serial number' in stdout_lower or 'no tool found' in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_tool_not_found', serial=self.pickit.tool_serial, log_path=log_path)
                 raise ProvisioningError(f"Microchip probe with serial '{self.pickit.tool_serial}' not found by IPECMD.")
 
             if 'connection failed' in stdout_lower or 'failed to connect' in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_connection_failed', log_path=log_path)
                 raise ProvisioningError('IPECMD connection failed. Target could not be contacted.')
 
             if 'exception in thread' in stdout_lower or 'outofmemoryerror' in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_java_virtual_machine_crashed_trace_saved_to_log_path', log_path=log_path)
                 raise ProvisioningError('IPECMD JVM crashed. Check Host PC RAM and Java version.')
 
             if process.returncode != 0:
-                log_path = process.export_log(artifact_dir)
-                summary_lines = ' | '.join([l.strip() for l in process.stdout.strip().splitlines()[-3:] if l.strip()])
+                log_path = self._safe_export_log(process, artifact_dir)
+                summary_lines = ' | '.join([line.strip() for line in process.stdout.strip().splitlines()[-3:] if line.strip()])
                 logger.critical('icsp_fatal_nonzero_exit_code', returncode=process.returncode, log_path=log_path)
                 raise ProvisioningError(f'IPECMD returned non-zero exit code {process.returncode}: {summary_lines}')
 
             if 'program succeeded' not in stdout_lower and 'programming complete' not in stdout_lower:
-                log_path = process.export_log(artifact_dir)
+                log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_missing_positive_confirmation_from_ipecmd_trace_saved_to_log_path', log_path=log_path)
                 raise ProvisioningError('IPECMD returned exit code 0, but did not confirm programming was complete.')
 
@@ -117,14 +131,14 @@ class MicrochipIpeProvisioner(BaseProvisioner):
             logger.critical('fatal_err_msg', err_msg=err_msg)
             raise ProvisioningError(err_msg)
         logger.info('initiating_ipecmd_flash_of_device_with_name', device=self.device, name=image_path.name)
-        
+
         # Sanitize extra_flags if tool_type is known
         tool_type = getattr(self.pickit, 'tool_type', 'UNKNOWN')
         sanitized_flags = []
         for flag in self.extra_flags:
             if flag.upper().startswith('-TP') and tool_type != 'UNKNOWN':
                 expected_tp = f'-TP{tool_type}'
-                if flag.upper() != expected_tp:
+                if flag.upper() != expected_tp.upper():
                     logger.warning(
                         'correcting_mismatched_tool_type_flag',
                         configured_flag=flag,
@@ -170,9 +184,9 @@ class MicrochipIpeProvisioner(BaseProvisioner):
         for attempt in range(1, total_attempts + 1):
             try:
                 return self._execute_flash(cmd, execution_cwd)
+            except SiliconLockError:
+                raise
             except (ImageVerificationError, ProvisioningError) as e:
-                if isinstance(e, SiliconLockError):
-                    raise
                 if attempt < total_attempts:
                     logger.warning(
                         'icsp_flash_attempt_failed_retrying',

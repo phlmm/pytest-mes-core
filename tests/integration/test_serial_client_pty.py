@@ -6,18 +6,18 @@ Covers: connect/disconnect, expect(), write_line(), safe_run() paths (Linux, U-B
         accessors, read_clean_stream, exclusive_raw_access, and connect error paths.
 """
 import os
-from unittest import mock
 import pty
-import time
 import threading
-import pytest
+import time
+from unittest import mock
 from unittest.mock import MagicMock, patch
+
+import pytest
 import serial as pyserial
 
 from pytest_mes_core.config.base import StateMachineConfig
-from pytest_mes_core.transports.serial_client import EphemeralSerialClient
 from pytest_mes_core.transports.base import TransportConnectionError, TransportTimeoutError
-
+from pytest_mes_core.transports.serial_client import EphemeralSerialClient
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -187,10 +187,10 @@ def test_write_line_sensitive_masks_log():
     master_fd, slave_fd, slave_name = _pty_pair()
     client = _make_client(slave_name)
     client.connect()
-    
+
     with mock.patch("pytest_mes_core.transports.serial_client.logger.debug") as mock_debug:
         client.write_line("my_secret_password", sensitive=True)
-        
+
     log_calls = str(mock_debug.call_args_list)
     assert "my_secret_password" not in log_calls
     assert "********" in log_calls
@@ -204,10 +204,10 @@ def test_write_line_long_cmd_truncated_in_log():
     client = _make_client(slave_name)
     client.connect()
     long_cmd = "A" * 300
-    
+
     with mock.patch("pytest_mes_core.transports.serial_client.logger.debug") as mock_debug:
         client.write_line(long_cmd)
-        
+
     log_calls = str(mock_debug.call_args_list)
     assert "..." in log_calls
     client.disconnect()
@@ -356,7 +356,8 @@ def test_safe_run_check_exit_code_raises_on_failure():
     client = _make_client(slave_name, prompt="root@board:~#")
 
     fixed_token = "aabbccdd"
-    mock_uuid = MagicMock(); mock_uuid.hex = fixed_token
+    mock_uuid = MagicMock()
+    mock_uuid.hex = fixed_token
     client.connect()
 
     threading.Thread(
@@ -383,7 +384,8 @@ def test_safe_run_missing_exit_marker_sets_exited_minus2():
     client = _make_client(slave_name, prompt="root@board:~#")
 
     fixed_token = "deadbeef"
-    mock_uuid = MagicMock(); mock_uuid.hex = fixed_token
+    mock_uuid = MagicMock()
+    mock_uuid.hex = fixed_token
     client.connect()
 
     def feed_no_exit_marker():
@@ -416,7 +418,8 @@ def test_safe_run_strips_kernel_dmesg_spam():
     client = _make_client(slave_name, prompt="root@board:~#")
 
     fixed_token = "cafebabe"
-    mock_uuid = MagicMock(); mock_uuid.hex = fixed_token
+    mock_uuid = MagicMock()
+    mock_uuid.hex = fixed_token
     client.connect()
 
     threading.Thread(
@@ -448,7 +451,8 @@ def test_safe_run_success_full_path():
     client = _make_client(slave_name, prompt="root@board:~#")
 
     fixed_token = "11223344"
-    mock_uuid = MagicMock(); mock_uuid.hex = fixed_token
+    mock_uuid = MagicMock()
+    mock_uuid.hex = fixed_token
     client.connect()
 
     threading.Thread(
@@ -539,7 +543,7 @@ def test_read_clean_stream_yields_lines():
     time.sleep(0.15)
     try:
         lines = list(client.read_clean_stream(filter_kernel=False))
-        assert any("Boot step" in l for l in lines)
+        assert any("Boot step" in line for line in lines)
     finally:
         client.disconnect()
         os.close(master_fd)
@@ -554,8 +558,8 @@ def test_read_clean_stream_filters_kernel_logs():
     time.sleep(0.15)
     try:
         lines = list(client.read_clean_stream(filter_kernel=True))
-        assert not any("mmc0" in l for l in lines)
-        assert any("Userland" in l for l in lines)
+        assert not any("mmc0" in line for line in lines)
+        assert any("Userland" in line for line in lines)
     finally:
         client.disconnect()
         os.close(master_fd)
@@ -566,10 +570,10 @@ def test_live_buffer_property():
     master_fd, slave_fd, slave_name = _pty_pair()
     client = _make_client(slave_name)
     client.connect()
-    
+
     os.write(master_fd, b"partial output")
     time.sleep(0.1)
-        
+
     try:
         assert isinstance(client.live_buffer, str)
         assert "partial output" in client.live_buffer

@@ -1,6 +1,8 @@
 import pytest
+
 from pytest_mes_core.plugins.orchestrator import _resolve_target_state_name
 from pytest_mes_core.state_machine import DutState
+
 
 def _marker(*args):
 

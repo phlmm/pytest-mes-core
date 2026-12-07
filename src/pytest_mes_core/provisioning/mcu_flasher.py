@@ -1,4 +1,3 @@
-from __future__ import annotations
 """
 mcu_flasher.py
 ==============
@@ -17,19 +16,18 @@ Design decisions:
       of silently returning False.  The bool return is kept for backwards
       compatibility but is always True on success.
 """
-
+from __future__ import annotations
 
 import hashlib
-import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 
 from pytest_mes_core.provisioning.base import (
-    ProvisioningError,
     ImageVerificationError,
+    ProvisioningError,
 )
 
 logger = structlog.get_logger("mes_core.provisioning.mcu")
@@ -180,8 +178,8 @@ class McuProvisioner:
                         transport_name: str, *,
                         chip_erase: bool = False) -> None:
         """Route the flash operation to the correct backend."""
-        from pytest_mes_core.transports.probe_rs_client import ProbeRsTransport
         from pytest_mes_core.provisioning.jtag import OpenOcdRpcProvisioner
+        from pytest_mes_core.transports.probe_rs_client import ProbeRsTransport
 
         if isinstance(self.swd, ProbeRsTransport):
             self._flash_probe_rs(firmware_path, base_address,

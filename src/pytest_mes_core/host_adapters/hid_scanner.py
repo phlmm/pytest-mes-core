@@ -1,9 +1,18 @@
-import structlog
-import os
+import errno
 import select
-import logging
 import time
-from typing import Optional, Any, List, TYPE_CHECKING
+from typing import Any, List, Optional
+
+import structlog
+
+from pytest_mes_core.config import HidScannerConfig
+from pytest_mes_core.host_adapters.base import (
+    BaseHostAdapter,
+    HostAdapterError,
+    HostHardwareDisconnectError,
+    HostResourceBusyError,
+)
+
 
 class _DummyInputDevice:
     name: str
@@ -40,8 +49,6 @@ except ImportError:
 
     def categorize(event: Any) -> Any:
         return None
-from pytest_mes_core.config import HidScannerConfig
-from pytest_mes_core.host_adapters.base import BaseHostAdapter, HostAdapterError, HostHardwareDisconnectError
 logger = structlog.get_logger('mes_core.host_adapters.hid')
 
 class HidScannerTimeoutError(HostAdapterError):
@@ -55,6 +62,7 @@ class HeadlessBarcodeScanner(BaseHostAdapter):
     and complies with the zero-leakage BaseHostAdapter contract.
     """
     KEY_MAPPING = {'KEY_0': '0', 'KEY_1': '1', 'KEY_2': '2', 'KEY_3': '3', 'KEY_4': '4', 'KEY_5': '5', 'KEY_6': '6', 'KEY_7': '7', 'KEY_8': '8', 'KEY_9': '9', 'KEY_MINUS': '-', 'KEY_EQUAL': '=', 'KEY_SPACE': ' ', 'KEY_DOT': '.', 'KEY_SLASH': '/', 'KEY_BACKSLASH': '\\', 'KEY_SEMICOLON': ':'}
+    SHIFT_KEY_MAPPING = {'KEY_MINUS': '_', 'KEY_EQUAL': '+', 'KEY_SEMICOLON': ':', 'KEY_DOT': '>', 'KEY_SLASH': '?', 'KEY_BACKSLASH': '|'}
 
     def __init__(self, cfg: HidScannerConfig):
         self.cfg = cfg
@@ -70,14 +78,33 @@ class HeadlessBarcodeScanner(BaseHostAdapter):
                 dev = InputDevice(path)
                 if dev.name and target in dev.name.lower():
                     logger.info('hardware_bound_name_at_path', name=dev.name, path=path)
-                    self.device = dev
-                    self.device.grab()
-                    purged_count = 0
-                    while self.device.read_one() is not None:
-                        purged_count += 1
-                    if purged_count > 0:
-                        logger.debug('purged_purged_count_stale_keystrokes_from_hardware_buffer', purged_count=purged_count)
-                    return self
+                    try:
+                        dev.grab()
+                        purged_count = 0
+                        while dev.read_one() is not None:
+                            purged_count += 1
+                        if purged_count > 0:
+                            logger.debug('purged_purged_count_stale_keystrokes_from_hardware_buffer', purged_count=purged_count)
+                        self.device = dev
+                        return self
+                    except OSError as e:
+                        try:
+                            dev.close()
+                        except Exception:
+                            pass
+                        self.device = None
+                        if e.errno == errno.EBUSY:
+                            raise HostResourceBusyError(
+                                f"HID Scanner '{target}' at {path} is locked by another process: {e}"
+                            ) from e
+                        raise
+                    except Exception:
+                        try:
+                            dev.close()
+                        except Exception:
+                            pass
+                        self.device = None
+                        raise
                 # Non-matching device -- close the fd so we don't leak one
                 # handle per input device on every scan session.
                 try:
@@ -120,6 +147,7 @@ class HeadlessBarcodeScanner(BaseHostAdapter):
             raise HostAdapterError("Scanner not initialized. Must be used within a 'with' context manager.")
         logger.warning('operator_action_scan_barcode_now_timeout_scan_timeout_s_s', scan_timeout_s=self.cfg.scan_timeout_s)
         barcode = ''
+        shift_pressed = False
         t_end = time.perf_counter() + self.cfg.scan_timeout_s
         try:
             while True:
@@ -128,14 +156,32 @@ class HeadlessBarcodeScanner(BaseHostAdapter):
                 if not r:
                     logger.error('operator_failed_to_scan_within_scan_timeout_s_s', scan_timeout_s=self.cfg.scan_timeout_s)
                     raise HidScannerTimeoutError(f'Barcode scan timed out after {self.cfg.scan_timeout_s}s.')
-                for event in self.device.read():
-                    if event.type == ecodes.EV_KEY and event.value == 1:
-                        key = categorize(event)
-                        keycode = key.keycode[0] if isinstance(key.keycode, list) else key.keycode
+                try:
+                    events = self.device.read()
+                except BlockingIOError:
+                    continue
+                for event in events:
+                    if event.type != ecodes.EV_KEY:
+                        continue
+                    key = categorize(event)
+                    if key is None:
+                        continue
+                    keycode = key.keycode[0] if isinstance(key.keycode, list) else key.keycode
+                    if keycode in ('KEY_LEFTSHIFT', 'KEY_RIGHTSHIFT'):
+                        if event.value in (1, 2):
+                            shift_pressed = True
+                        elif event.value == 0:
+                            shift_pressed = False
+                        continue
+                    if event.value == 1:
                         if keycode in ('KEY_ENTER', 'KEY_KPENTER'):
                             logger.info('scan_successfully_captured_barcode', barcode=barcode)
                             return barcode
-                        if keycode in self.KEY_MAPPING:
+                        if shift_pressed and keycode in self.SHIFT_KEY_MAPPING:
+                            char = self.SHIFT_KEY_MAPPING[keycode]
+                            logger.debug('rx_keycode_char', keycode=keycode, char=char)
+                            barcode += char
+                        elif keycode in self.KEY_MAPPING:
                             char = self.KEY_MAPPING[keycode]
                             logger.debug('rx_keycode_char', keycode=keycode, char=char)
                             barcode += char

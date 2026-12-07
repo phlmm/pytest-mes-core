@@ -1,9 +1,13 @@
+import codecs
 import re
 import threading
 from typing import Generator
 
 # The ultimate regex to strip ALL ANSI / VT100 terminal escape sequences (colors, cursor moves)
 ANSI_ESCAPE_REGEX = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+
+_MAX_BUFFER_CHARS = 262_144
+
 
 class UartStreamParser:
     """
@@ -15,23 +19,31 @@ class UartStreamParser:
     consumer threads calling ``extract_lines()`` / ``clear_buffer()`` / ``buffer``.
     All buffer read-modify-write sequences are guarded by ``_lock``.
     """
-    def __init__(self):
+    def __init__(self) -> None:
         self._buffer = ""
+        self._esc_tail = ""
         self._lock = threading.Lock()
+        self._decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
 
     def ingest(self, raw_bytes: bytes) -> None:
-        """Decodes raw bytes, sanitizes ANSI, and appends to the internal buffer.
-
-        Args:
-            raw_bytes: Raw byte string received from the UART.
-        """
+        """Decode raw bytes incrementally, strip ANSI escapes, and append to the buffer."""
         if not raw_bytes:
             return
 
-        decoded = raw_bytes.decode('utf-8', errors='replace')
-        clean_text = ANSI_ESCAPE_REGEX.sub('', decoded)
         with self._lock:
-            self._buffer += clean_text
+            decoded = self._decoder.decode(raw_bytes, final=False)
+            if decoded:
+                chunk = ANSI_ESCAPE_REGEX.sub('', self._esc_tail + decoded)
+                esc_idx = chunk.rfind('\x1b')
+                if esc_idx != -1 and len(chunk) - esc_idx <= 32:
+                    self._esc_tail = chunk[esc_idx:]
+                    chunk = chunk[:esc_idx]
+                else:
+                    self._esc_tail = ""
+                if chunk:
+                    self._buffer += chunk
+                    if len(self._buffer) > _MAX_BUFFER_CHARS:
+                        self._buffer = self._buffer[-_MAX_BUFFER_CHARS:]
 
     @property
     def buffer(self) -> str:
@@ -44,9 +56,11 @@ class UartStreamParser:
             return self._buffer
 
     def clear_buffer(self) -> None:
-        """Purges the internal buffer."""
+        """Purge the internal buffer and reset the incremental UTF-8 decoder."""
         with self._lock:
             self._buffer = ""
+            self._esc_tail = ""
+            self._decoder.reset()
 
     def extract_lines(self) -> Generator[str, None, None]:
         """

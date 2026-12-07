@@ -1,4 +1,3 @@
-from __future__ import annotations
 """
 pytest_mes_core.mcu_log_parser
 ================================
@@ -33,10 +32,11 @@ is useful for forensic data (reset counters, PHY IDs, etc.) that tests
 read after the boot sequence completes.
 """
 
+from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Pattern
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Pattern
 
 import structlog
 
@@ -121,11 +121,12 @@ class McuLogParser:
 
             self.match_count[pat.name] += 1
 
-            groups = m.groupdict()
+            groups = m.groupdict("")
 
             # Store capture value if configured
             if pat.capture:
-                value = m.group(1) if m.lastindex else m.group(0)
+                first_group = next((g for g in m.groups() if g is not None), None)
+                value = first_group if first_group is not None else m.group(0)
                 self.captures[pat.capture] = value
                 logger.debug(
                     "log_capture",

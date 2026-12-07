@@ -1,11 +1,13 @@
-import functools
-import pytest
+from unittest.mock import MagicMock
+
 import anyio
-from unittest.mock import MagicMock, MagicMock
+import pytest
+
 from pytest_mes_core.transports.base import CommandResult
-from pytest_mes_core.transports.failover import FailoverTransport
 from pytest_mes_core.transports.chunking import HostSideBuffer
+from pytest_mes_core.transports.failover import FailoverTransport
 from pytest_mes_core.transports.watchdog import UartKernelWatchdog
+
 
 @pytest.mark.anyio
 async def test_failover_transport_async_methods():
@@ -43,7 +45,8 @@ async def test_host_side_buffer_async_methods():
 @pytest.mark.anyio
 async def test_watchdog_async_methods():
     serial = MagicMock()
-    import queue, re
+    import queue
+    import re
     serial.is_connected = True
     test_q = queue.Queue()
     serial.subscribe.return_value = test_q

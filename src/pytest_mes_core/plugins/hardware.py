@@ -1,4 +1,3 @@
-import structlog
 """
 Hardware Transports Plugin
 
@@ -7,18 +6,31 @@ It provisions Power Supplies, Serial TTYs, and SSH sockets, wrapping them in
 robust failover mechanisms. This ensures tests can communicate with the hardware
 regardless of whether it is sitting at a U-Boot prompt or a fully booted Linux OS.
 """
-import pytest
-import logging
+import os
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
-from typing import Optional, Any, Generator
-from dataclasses import dataclass
+from typing import Any, Generator, Optional
+
+import pytest
+import structlog
+
 from pytest_mes_core.config import StationEnvironment
 from pytest_mes_core.instruments.power_supplies import ScpiPowerSupply
-from pytest_mes_core.transports import EphemeralSSHClient, EphemeralSerialClient, FailoverTransport, TransportConnectionError, TransportTimeoutError
+from pytest_mes_core.transports import (
+    EphemeralSerialClient,
+    EphemeralSSHClient,
+    FailoverTransport,
+    TransportConnectionError,
+    TransportTimeoutError,
+)
+
 logger = structlog.get_logger('mes_core.hardware')
 
 @pytest.fixture(scope='session')
-def psu_hardware(request: pytest.FixtureRequest, mes_env: StationEnvironment) -> Generator[Optional[ScpiPowerSupply], None, None]:
+def psu_hardware(request: pytest.FixtureRequest, mes_env: StationEnvironment) -> Generator[Optional[Any], None, None]:
     """
     Initializes and manages the Programmable Power Supply (PSU) for the jig.
 
@@ -43,33 +55,34 @@ def psu_hardware(request: pytest.FixtureRequest, mes_env: StationEnvironment) ->
         return
     if mes_env.psu_hardware.vendor == "fnirsi":
         from pytest_mes_core.instruments.fnirsi_dps150 import DPS150
-        psu = DPS150(port=mes_env.psu_hardware.serial_port, baud=mes_env.psu_hardware.baudrate)
-        psu.connect()
-        if hasattr(mes_env.psu_hardware, 'ovp_limit') and mes_env.psu_hardware.ovp_limit is not None:
-            psu.set_ovp(mes_env.psu_hardware.ovp_limit)
-        if hasattr(mes_env.psu_hardware, 'ocp_limit') and mes_env.psu_hardware.ocp_limit is not None:
-            psu.set_ocp(mes_env.psu_hardware.ocp_limit)
-        if hasattr(mes_env.psu_hardware, 'default_voltage') and mes_env.psu_hardware.default_voltage is not None:
-            psu.set_voltage(mes_env.psu_hardware.default_voltage)
-            psu.default_voltage = mes_env.psu_hardware.default_voltage
-        if hasattr(mes_env.psu_hardware, 'default_current') and mes_env.psu_hardware.default_current is not None:
-            psu.set_current(mes_env.psu_hardware.default_current)
-            psu.default_current = mes_env.psu_hardware.default_current
+        psu: Any = DPS150(port=mes_env.psu_hardware.serial_port, baud=mes_env.psu_hardware.baudrate)
     else:
         psu = ScpiPowerSupply(mes_env.psu_hardware)
-        psu.connect()
-        if hasattr(mes_env.psu_hardware, 'default_voltage') and mes_env.psu_hardware.default_voltage is not None:
-            psu.default_voltage = mes_env.psu_hardware.default_voltage
-        if hasattr(mes_env.psu_hardware, 'default_current') and mes_env.psu_hardware.default_current is not None:
-            psu.default_current = mes_env.psu_hardware.default_current
-            
-    if hasattr(mes_env.psu_hardware, 'enable_data_logging') and mes_env.psu_hardware.enable_data_logging:
-        if hasattr(psu, 'start_data_logger'):
-            psu.start_data_logger()
+    psu.connect()
     try:
+        if mes_env.psu_hardware.vendor == "fnirsi":
+            if getattr(mes_env.psu_hardware, 'ovp_limit', None) is not None:
+                psu.set_ovp(mes_env.psu_hardware.ovp_limit)
+            if getattr(mes_env.psu_hardware, 'ocp_limit', None) is not None:
+                psu.set_ocp(mes_env.psu_hardware.ocp_limit)
+            if getattr(mes_env.psu_hardware, 'default_voltage', None) is not None:
+                psu.set_voltage(mes_env.psu_hardware.default_voltage)
+                psu.default_voltage = mes_env.psu_hardware.default_voltage
+            if getattr(mes_env.psu_hardware, 'default_current', None) is not None:
+                psu.set_current(mes_env.psu_hardware.default_current)
+                psu.default_current = mes_env.psu_hardware.default_current
+        else:
+            if getattr(mes_env.psu_hardware, 'default_voltage', None) is not None:
+                psu.default_voltage = mes_env.psu_hardware.default_voltage
+            if getattr(mes_env.psu_hardware, 'default_current', None) is not None:
+                psu.default_current = mes_env.psu_hardware.default_current
+
+        if getattr(mes_env.psu_hardware, 'enable_data_logging', False):
+            if hasattr(psu, 'start_data_logger'):
+                psu.start_data_logger()
         yield psu
     finally:
-        if hasattr(mes_env.psu_hardware, 'enable_data_logging') and mes_env.psu_hardware.enable_data_logging:
+        if getattr(mes_env.psu_hardware, 'enable_data_logging', False):
             if hasattr(psu, 'download_data_log'):
                 spool_dir = getattr(request.config, '_mes_telemetry_spool_dir', None)
                 target_dir = getattr(request.config, '_mes_telemetry_target_dir', None)
@@ -79,7 +92,24 @@ def psu_hardware(request: pytest.FixtureRequest, mes_env: StationEnvironment) ->
                     psu.download_data_log(target_dir / 'instrument_logs')
                 else:
                     psu.download_data_log(Path('artifacts/evse_telemetry/instrument_logs'))
-        psu.close()
+        hold_on_fail = bool(request.config.getoption('--hold-on-fail', default=False))
+        any_failed = bool(getattr(request.config, '_mes_any_failed', False))
+        if hold_on_fail and any_failed:
+            logger.warning('hold_on_fail_active_skipping_psu_power_off')
+            if hasattr(psu, 'detach'):
+                try:
+                    psu.detach()
+                except Exception as e:
+                    logger.warning('psu_detach_failed_on_teardown', error=str(e))
+        else:
+            try:
+                psu.disable_output()
+            except Exception as e:
+                logger.warning('psu_disable_output_failed_on_teardown', error=str(e))
+            try:
+                psu.close()
+            except Exception as e:
+                logger.warning('psu_close_failed_on_teardown', error=str(e))
 
 @pytest.fixture(scope='session')
 def ssh_client(mes_env: StationEnvironment) -> Optional[EphemeralSSHClient]:
@@ -133,13 +163,8 @@ def dut_transport(request: pytest.FixtureRequest, mes_env: StationEnvironment, s
         logger.warning('=' * 60)
         logger.warning('[WARNING] --mock-hardware ENABLED. Bypassing physical connections!')
         logger.warning('=' * 60)
-        import sys
-        from pathlib import Path
-        workspace_root = Path(__file__).parent.parent.parent.parent
-        if str(workspace_root) not in sys.path:
-            sys.path.insert(0, str(workspace_root))
-        from tests.mocks.virtual_transport import MockTransport
-        transport = MockTransport()
+        from pytest_mes_core.transports.mock import MockTransport
+        transport: Any = MockTransport()
         transport.connect()
         yield transport
         transport.disconnect()
@@ -164,66 +189,59 @@ def dut_transport(request: pytest.FixtureRequest, mes_env: StationEnvironment, s
             logger.error('unexpected_transport_failure_e', e=e)
     else:
         logger.info('[Fixture] FSM is active. Deferring Transport socket binding to State Machine.')
+        if isinstance(transport, FailoverTransport):
+            transport.is_failed_over = not bool(ssh_client and ssh_client.is_connected)
+            transport._start_recovery_thread()
     try:
         yield transport
     finally:
         transport.disconnect()
 
-import sys
-import os
-import socket
-import subprocess
-import time
-
 def _is_port_open(ip: str, port: int) -> bool:
-    """Check whether *ip*:*port* is already bound by another process.
-
-    Uses a non-connecting bind-probe so mosquitto doesn't log a ghost
-    ``Client <unknown> closed its connection`` on every test session start.
-    Falls back to a TCP connect if the bind-probe is inconclusive.
-    """
-    # Fast path: try to bind the same address.  If EADDRINUSE, something is
-    # already listening -- no ghost connection in the broker logs.
+    """Check whether *ip*:*port* accepts TCP connections."""
+    probe_ip = '127.0.0.1' if ip in ('0.0.0.0', 'localhost') else ip
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((ip, port))
-            # Bind succeeded -> port is free.
-            return False
+        with socket.create_connection((probe_ip, port), timeout=0.1):
+            return True
     except OSError:
-        # EADDRINUSE (or similar) -> port is occupied.
-        return True
+        return False
 
-def _mosquitto_broker_cmd(cfg: Any) -> tuple[list, str]:
+def _write_secure_temp_file(path: str, content: str) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(content)
+
+def _mosquitto_broker_cmd(cfg: Any) -> tuple[list[str], str]:
     """Build the mosquitto argv + write its conf file. Returns (argv, conf_path)."""
     conf_path = f"/tmp/mes_mosquitto_{os.getpid()}.conf"
-    with open(conf_path, "w") as f:
-        f.write(f"listener {cfg.port} 0.0.0.0\nallow_anonymous true\n")
+    _write_secure_temp_file(conf_path, f"listener {cfg.port} 0.0.0.0\nallow_anonymous true\n")
     return (["mosquitto", "-c", conf_path], conf_path)
 
 
-def _amqtt_broker_cmd(cfg: Any, amqtt_bin: str) -> tuple[list, str]:
+def _amqtt_broker_cmd(cfg: Any, amqtt_bin: str) -> tuple[list[str], str]:
     """Build the amqtt argv + write its conf file. Returns (argv, conf_path)."""
     conf_path = f"/tmp/mes_amqtt_{os.getpid()}.yml"
-    with open(conf_path, "w") as f:
-        # Added sys_interval: 0 to fix crash on Python 3.14+
-        f.write(f"listeners:\n  default:\n    type: tcp\n    bind: 0.0.0.0:{cfg.port}\n"
-                "sys_interval: 0\n"
-                "auth:\n  allow-anonymous: true\n  plugins:\n    - auth.anonymous\n")
+    _write_secure_temp_file(
+        conf_path,
+        f"listeners:\n  default:\n    type: tcp\n    bind: 0.0.0.0:{cfg.port}\n"
+        "sys_interval: 0\n"
+        "auth:\n  allow-anonymous: true\n  plugins:\n    - auth.anonymous\n",
+    )
     return ([amqtt_bin, "-c", conf_path], conf_path)
 
 
 @pytest.fixture(scope='session', autouse=True)
-def embedded_mqtt_broker(mes_env: StationEnvironment):
-    """
-    Spins up an embedded mosquitto broker if the target is localhost
-    and the port isn't already bound.
-    """
+def embedded_mqtt_broker(mes_env: StationEnvironment) -> Generator[Optional[subprocess.Popen[bytes]], None, None]:
+    """Spins up an embedded broker if configured, local, enabled, and port is free."""
     if not mes_env.host_mqtt or "primary" not in mes_env.host_mqtt:
         yield None
         return
 
     cfg = mes_env.host_mqtt["primary"]
+    if not getattr(cfg, "enabled", True):
+        yield None
+        return
     if cfg.broker_ip not in ("127.0.0.1", "localhost", "169.254.5.50"):
         yield None
         return
@@ -232,16 +250,21 @@ def embedded_mqtt_broker(mes_env: StationEnvironment):
         yield None
         return
 
+    conf_path: Optional[str] = None
+    proc: Optional[subprocess.Popen[bytes]] = None
     try:
-        # ── Preference: mosquitto (more robust) ──────────────────────────────
-        argv, conf_path = _mosquitto_broker_cmd(cfg)
-        proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        logger.info("Started embedded mosquitto broker.")
-    except FileNotFoundError:
         try:
-            # ── Fallback: amqtt ─────────────────────────────────────────────
+            # --- Preference: mosquitto ---
+            argv, conf_path = _mosquitto_broker_cmd(cfg)
+            proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            logger.info("Started embedded mosquitto broker.")
+        except FileNotFoundError:
+            if conf_path and os.path.exists(conf_path):
+                os.unlink(conf_path)
+                conf_path = None
             amqtt_bin = os.path.join(sys.prefix, "bin", "amqtt")
             if os.path.exists(amqtt_bin):
+                # --- Fallback: amqtt ---
                 argv, conf_path = _amqtt_broker_cmd(cfg, amqtt_bin)
                 proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 logger.info("Started embedded amqtt broker.")
@@ -249,20 +272,38 @@ def embedded_mqtt_broker(mes_env: StationEnvironment):
                 logger.warning("Neither 'mosquitto' nor 'amqtt' found. Skipping embedded broker.")
                 yield None
                 return
-        except Exception as e:
-            logger.warning(f"Failed to start embedded broker: {e}")
-            yield None
-            return
+    except Exception as e:
+        logger.warning(f"Failed to start embedded broker: {e}")
+        if conf_path and os.path.exists(conf_path):
+            try:
+                os.unlink(conf_path)
+            except OSError:
+                pass
+        yield None
+        return
 
-    for _ in range(20):
-        if _is_port_open(cfg.broker_ip, cfg.port):
-            break
-        time.sleep(0.1)
-        
-    yield proc
-    
-    proc.terminate()
     try:
-        proc.wait(timeout=2.0)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+        for _ in range(20):
+            if proc.poll() is not None:
+                logger.warning('embedded_mqtt_broker_exited_early', returncode=proc.returncode)
+                break
+            if _is_port_open(cfg.broker_ip, cfg.port):
+                break
+            time.sleep(0.1)
+        yield proc
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        if conf_path and os.path.exists(conf_path):
+            try:
+                os.unlink(conf_path)
+            except OSError:
+                pass

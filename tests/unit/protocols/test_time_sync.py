@@ -1,10 +1,11 @@
-import pytest
-from unittest.mock import MagicMock, patch
-from pytest_mes_core.protocols.time_sync import RtcTimeValidator
+import time as real_time
+from unittest.mock import MagicMock
+
 from pytest_mes_core.config import TimeSyncConfig
 from pytest_mes_core.config.base import TimeDaemonType
-from pytest_mes_core.transports import CommandResult, TransportTimeoutError
-import time as real_time
+from pytest_mes_core.protocols.time_sync import RtcTimeValidator
+from pytest_mes_core.transports import CommandResult
+
 
 def test_time_sync_healthy_no_drift():
     mock_dut = MagicMock()

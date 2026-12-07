@@ -1,7 +1,8 @@
-import pytest
 from unittest.mock import MagicMock
+
 from pytest_mes_core.protocols.iio_data import IioAdcValidator, IioDacActuator
 from pytest_mes_core.transports import CommandResult, TransportTimeoutError
+
 
 def test_adc_measure_voltage_success():
     mock_dut = MagicMock()

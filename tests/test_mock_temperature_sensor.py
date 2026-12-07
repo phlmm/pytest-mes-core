@@ -1,9 +1,6 @@
 import pytest
-from typing import Any
-import anyio
 
 # Mocks or hypothetical imports from pytest-mes-core for the purpose of the pipeline iteration
-from unittest.mock import MagicMock
 
 class HardwareReadError(Exception):
     pass
@@ -38,10 +35,6 @@ async def read_temperature_idempotent(i2c_bus: AsyncI2CBus, address: int) -> flo
     except Exception as e:
         raise HardwareReadError(f"Failed to read from I2C addr {hex(address)}: {e}") from e
 
-# Mock the markers for the unit test iteration
-pytest.mark.requires_state = lambda state: pytest.mark.skipif(False, reason="Mock state")
-pytest.mark.hardware_retry = lambda retries, delay: pytest.mark.skipif(False, reason="Mock retry")
-
 @pytest.fixture
 def i2c_bus() -> AsyncI2CBus:
     return AsyncI2CBus()
@@ -56,7 +49,7 @@ def telemetry() -> AsyncTelemetryRecorder:
 
 @pytest.mark.anyio
 @pytest.mark.requires_state("OS_USERLAND")
-@pytest.mark.hardware_retry(retries=3, delay=0.5)
+@pytest.mark.hardware_retry(retries=3)
 async def test_mock_temperature_sensor_read(
     i2c_bus: AsyncI2CBus,
     target_bridge: AsyncHostTargetBridge,
@@ -64,24 +57,24 @@ async def test_mock_temperature_sensor_read(
 ) -> None:
     """
     Verifies the mock temperature sensor returns a valid reading.
-    Respects OS_USERLAND state, uses native framework hardware retries, 
+    Respects OS_USERLAND state, uses native framework hardware retries,
     harvests target system logs on failover, and guarantees asynchronous telemetry.
     """
     sensor_address: int = 0x48
     expected_min: float = -40.0
     expected_max: float = 125.0
-    
+
     await telemetry.log_event_async("TEST_START", f"Targeting I2C address {hex(sensor_address)}")
 
     try:
         temp_c: float = await read_temperature_idempotent(i2c_bus, sensor_address)
-        
+
         await telemetry.record_metric_async("temperature_c", temp_c)
-        await telemetry.log_event_async("SENSOR_READ_SUCCESS", f"Temperature: {temp_c}°C")
-        
+        await telemetry.log_event_async("SENSOR_READ_SUCCESS", f"Temperature: {temp_c} degC")
+
         assert expected_min <= temp_c <= expected_max, (
-            f"Sensor reading {temp_c}°C violates expected physics limits "
-            f"({expected_min}°C to {expected_max}°C)"
+            f"Sensor reading {temp_c} degC violates expected physics limits "
+            f"({expected_min} degC to {expected_max} degC)"
         )
 
     except HardwareReadError as e:

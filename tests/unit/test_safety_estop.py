@@ -1,10 +1,12 @@
-import time
-import pytest
 from unittest.mock import MagicMock, patch
+
+import pytest
 from gpiod.line import Value
+
 from pytest_mes_core.config.instruments import EStopConfig
 from pytest_mes_core.host_adapters.safety import EStopWatchdog
 from pytest_mes_core.plugins.core_config import _arm_estop_watchdog
+
 
 def _make_cfg(**overrides):
     defaults = dict(line=7)
@@ -39,7 +41,7 @@ def test_monitor_triggers_sigint_on_estop_active():
     def fake_kill(pid, sig):
         kill_calls.append((pid, sig))
         watchdog._stop_event.set()
-    with patch('pytest_mes_core.host_adapters.safety.os.kill', side_effect=fake_kill) as mock_kill, patch('pytest_mes_core.host_adapters.safety.os._exit') as mock_exit, patch('pytest_mes_core.host_adapters.safety.time.sleep') as mock_sleep:
+    with patch('pytest_mes_core.host_adapters.safety.os.kill', side_effect=fake_kill), patch('pytest_mes_core.host_adapters.safety.os._exit') as mock_exit, patch('pytest_mes_core.host_adapters.safety.time.sleep') as mock_sleep:
         watchdog._monitor()
     assert kill_calls
     import signal

@@ -1,22 +1,11 @@
-from __future__ import annotations
 """
 probe_rs_client.py
 ==================
 
 SWD/JTAG transport implemented via the ``probe-rs`` CLI.
-
-Design decisions:
-    - Every CLI invocation is wrapped with configurable timeout, retry logic,
-      and structured logging of both stdout and stderr.
-    - ``connect()`` runs ``probe-rs info`` and validates the chip identity
-      returned by the probe.  The result is cached so ``is_connected``
-      reflects actual probe reachability.
-    - Memory reads parse both the new (space-separated hex) and legacy
-      (address:hex) output formats defensively.
-    - All public methods log entry/exit with enough context to diagnose
-      intermittent SWD bus errors from CI logs alone.
 """
 
+from __future__ import annotations
 
 import re
 import shutil
@@ -27,8 +16,8 @@ from typing import Optional
 
 import structlog
 
-from pytest_mes_core.transports.mcu_base import McuTransport
 from pytest_mes_core.config.instruments import ProbeRsTargetConfig
+from pytest_mes_core.transports.mcu_base import McuTransport
 
 logger = structlog.get_logger("mes_core.transports.probe_rs")
 
@@ -138,7 +127,7 @@ class ProbeRsTransport(McuTransport):
         logger.warning(
             "probe_rs_halt_unsupported",
             chip=self.cfg.chip,
-            hint="stateless CLI cannot halt; issuing plain reset — core will RUN. "
+            hint="stateless CLI cannot halt; issuing plain reset -- core will RUN. "
                  "Use PyOcdTransport for true halt semantics.",
         )
         self._run_cli(["reset"], context="halt")
@@ -208,6 +197,7 @@ class ProbeRsTransport(McuTransport):
             logger.warning("probe_rs_read_size_mismatch",
                            expected=size, got=len(data),
                            raw_output=stdout[:300])
+            raise ValueError(f"Expected {size} bytes, read {len(data)} bytes")
         logger.debug("probe_rs_read_ok",
                      address=f"0x{address:08X}",
                      size=len(data),
@@ -307,7 +297,7 @@ class ProbeRsTransport(McuTransport):
         logger.info("probe_rs_download_start",
                      firmware=firmware_path,
                      binary_format=binary_format,
-                     base_address=f"0x{base_address:08x}" if base_address else None,
+                     base_address=f"0x{base_address:08x}" if base_address is not None else None,
                      chip_erase=chip_erase)
 
         t0 = time.monotonic()
@@ -366,8 +356,9 @@ class ProbeRsTransport(McuTransport):
         """Construct the full probe-rs command line with global flags."""
         binary = self._probe_rs_path or "probe-rs"
         cmd = [binary] + args
-        # Append global target specifiers
-        cmd.extend(["--chip", self.cfg.chip])
+        # Subcommands such as `probe-rs info` do not accept `--chip`.
+        if not (args and args[0] == "info"):
+            cmd.extend(["--chip", self.cfg.chip])
         cmd.extend(["--protocol", self.cfg.protocol])
         cmd.extend(["--speed", str(self.cfg.speed)])
         return cmd

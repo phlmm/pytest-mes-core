@@ -1,13 +1,15 @@
-import structlog
 import time
-import logging
-from typing import Optional, Any
+from typing import Any, Optional
+
+import structlog
+
 try:
     import can
 except ImportError:
     can = None
 from pytest_mes_core.config import HostCanConfig
 from pytest_mes_core.host_adapters.base import BaseHostAdapter, HostAdapterError
+
 logger = structlog.get_logger('mes_core.host_adapters.can')
 
 class HostCanAdapter(BaseHostAdapter):
@@ -48,11 +50,18 @@ class HostCanAdapter(BaseHostAdapter):
         if self.cfg.bustype == 'slcan':
             kwargs['tty_baudrate'] = self.cfg.tty_baudrate
         elif self.cfg.bustype == 'socketcan':
-            import subprocess
             import os
-            subprocess.run(['sudo', '-n', 'ip', 'link', 'set', self.cfg.interface, 'down'], capture_output=True)
-            subprocess.run(['sudo', '-n', 'ip', 'link', 'set', self.cfg.interface, 'type', 'can', 'bitrate', str(self.cfg.bitrate)], capture_output=True)
-            subprocess.run(['sudo', '-n', 'ip', 'link', 'set', self.cfg.interface, 'up'], capture_output=True)
+            import subprocess
+            cmd_prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
+            for ip_args in (
+                ['ip', 'link', 'set', self.cfg.interface, 'down'],
+                ['ip', 'link', 'set', self.cfg.interface, 'type', 'can', 'bitrate', str(self.cfg.bitrate)],
+                ['ip', 'link', 'set', self.cfg.interface, 'up'],
+            ):
+                try:
+                    subprocess.run([*cmd_prefix, *ip_args], capture_output=True)
+                except (FileNotFoundError, OSError) as e:
+                    logger.debug('socketcan_setup_cmd_failed', cmd=ip_args, error=str(e))
             sysfs_path = f'/sys/class/net/{self.cfg.interface}/operstate'
             if os.path.exists(sysfs_path):
                 with open(sysfs_path, 'r') as f:
@@ -101,7 +110,7 @@ class HostCanAdapter(BaseHostAdapter):
         """
         if not self.bus:
             raise HostAdapterError('Host CAN not connected.')
-        msg = can.Message(arbitration_id=can_id, data=payload, is_extended_id=False)
+        msg = can.Message(arbitration_id=can_id, data=payload, is_extended_id=(can_id > 0x7FF))
         self.bus.send(msg)
 
     def expect(self, expected_id: int, expected_payload: bytes, timeout_s: float=2.0) -> bool:

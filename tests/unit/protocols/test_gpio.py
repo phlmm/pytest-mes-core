@@ -1,8 +1,11 @@
-import pytest
 from unittest.mock import MagicMock, patch
-from pytest_mes_core.protocols.gpio import GpioEdgeValidator, GpioLedActuator, GpioLoopbackValidator
+
+import pytest
+
 from pytest_mes_core.config import GpioEdgeConfig, GpioLedConfig, GpioLoopbackConfig
-from pytest_mes_core.transports import CommandResult, TransportTimeoutError, TransportConnectionError
+from pytest_mes_core.protocols.gpio import GpioEdgeValidator, GpioLedActuator, GpioLoopbackValidator
+from pytest_mes_core.transports import CommandResult, TransportConnectionError, TransportTimeoutError
+
 
 def test_edge_validator_button_press_success():
     mock_dut = MagicMock()
@@ -52,14 +55,14 @@ def test_led_actuator_set_high():
     cfg = GpioLedConfig(gpiochip=2, line=7)
     mock_dut.safe_run.return_value = CommandResult(command='gpioset', ok=True, exited=0, stdout='', stderr='', duration_s=0.1)
     GpioLedActuator.set_output(mock_dut, cfg, state=True)
-    mock_dut.safe_run.assert_called_once_with('gpioset --mode=wait gpiochip2 7=1 >/dev/null 2>&1 &', timeout_s=2.0)
+    mock_dut.safe_run.assert_called_once_with('gpioset --mode=signal gpiochip2 7=1 >/dev/null 2>&1 &', timeout_s=2.0)
 
 def test_led_actuator_set_low():
     mock_dut = MagicMock()
     cfg = GpioLedConfig(gpiochip=2, line=7)
     mock_dut.safe_run.return_value = CommandResult(command='gpioset', ok=True, exited=0, stdout='', stderr='', duration_s=0.1)
     GpioLedActuator.set_output(mock_dut, cfg, state=False)
-    mock_dut.safe_run.assert_called_once_with('gpioset --mode=wait gpiochip2 7=0 >/dev/null 2>&1 &', timeout_s=2.0)
+    mock_dut.safe_run.assert_called_once_with('gpioset --mode=signal gpiochip2 7=0 >/dev/null 2>&1 &', timeout_s=2.0)
 
 def test_led_teardown_zero_leakage():
     mock_dut = MagicMock()

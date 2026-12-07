@@ -1,9 +1,12 @@
-import pytest
 from unittest.mock import MagicMock, patch
+
+import pytest
 from gpiod.line import Value
+
 from pytest_mes_core.config import BootstrapConfig
-from pytest_mes_core.provisioning.bootstrap import HardwareBootstrapper
 from pytest_mes_core.provisioning.base import ProvisioningError
+from pytest_mes_core.provisioning.bootstrap import HardwareBootstrapper
+
 
 def _make_cfg(**overrides):
     defaults = dict(reset_pin=5, boot_pins=[1, 2], boot_modes={'recovery': [1, 0], 'normal': [0, 0]})

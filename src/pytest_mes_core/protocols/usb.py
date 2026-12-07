@@ -1,12 +1,13 @@
-import anyio
-import structlog
 import re
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+from typing import Any, Dict
+
+import structlog
+
+from pytest_mes_core.config import UsbStorageConfig
 from pytest_mes_core.protocols import ValidatorResult
 from pytest_mes_core.protocols.base import collect_soc_health
-from pytest_mes_core.config import UsbStorageConfig
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.usb')
 
 class UsbMassStorageValidator:
@@ -35,7 +36,10 @@ class UsbMassStorageValidator:
         res_disk = self.transport.safe_run('ls -l /dev/disk/by-id/usb-* | grep -m 1 part1', timeout_s=3.0)
         if res_disk.exited != 0:
             fallback = self.transport.safe_run("lsblk -l -o NAME,TRAN | grep usb | awk '{print $1}' | head -n 1", timeout_s=3.0)
-            return f'/dev/{fallback.stdout.strip()}1' if fallback.stdout.strip() else ''
+            dev_name = fallback.stdout.strip()
+            if not dev_name:
+                return ''
+            return f'/dev/{dev_name}' if dev_name[-1].isdigit() else f'/dev/{dev_name}1'
         match = re.search('../../(sd[a-z][0-9])', res_disk.stdout)
         return f'/dev/{match.group(1)}' if match else ''
 
@@ -43,7 +47,7 @@ class UsbMassStorageValidator:
         """Stresses the USB host controller and monitors for VBUS brownouts.
 
         Returns:
-            ValidatorResult: Pass/fail outcome based on write throughput, data 
+            ValidatorResult: Pass/fail outcome based on write throughput, data
                 integrity, and the absence of dmesg PHY reset/brownout traces.
         """
         logger.info('verifying_host_port_via_authorized_drive_vid_hex_pid_hex', vid_hex=self.cfg.vid_hex, pid_hex=self.cfg.pid_hex)

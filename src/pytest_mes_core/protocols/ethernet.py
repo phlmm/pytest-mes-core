@@ -1,14 +1,15 @@
-import structlog
 import json
-import time
-import anyio
 import subprocess
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+import time
+from typing import Any, Dict
+
+import structlog
+
+from pytest_mes_core.config import EthernetConfig
 from pytest_mes_core.protocols import ValidatorResult
 from pytest_mes_core.protocols.base import collect_soc_health
-from pytest_mes_core.config import EthernetConfig
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.ethernet')
 
 class EthernetValidator:
@@ -27,7 +28,7 @@ class EthernetValidator:
             cfg: The Ethernet configuration parameters.
 
         Returns:
-            ValidatorResult: An object containing the validation outcome (passed/failed), 
+            ValidatorResult: An object containing the validation outcome (passed/failed),
                 captured metrics like negotiated speed, and contextual error information.
         """
         logger.info('enforcing_deterministic_physical_state', interface=cfg.interface)
@@ -101,7 +102,7 @@ class EthernetValidator:
             cfg: The Ethernet configuration parameters.
 
         Returns:
-            ValidatorResult: An object containing the validation outcome (passed/failed), 
+            ValidatorResult: An object containing the validation outcome (passed/failed),
                 captured metrics like throughput and retransmits, and contextual error information.
         """
         logger.info('measuring_dma_mac_throughput_to_host_iperf_ip_for_iperf_duration_s_s', host_iperf_ip=cfg.host_iperf_ip, iperf_duration_s=cfg.iperf_duration_s)
@@ -130,7 +131,7 @@ class EthernetValidator:
             try:
                 data = json.loads(result.stdout)
                 mbps = round(data['end']['sum_sent']['bits_per_second'] / 1000000, 2)
-                context_data['cpu_utilization_percent'] = round(data['end']['cpu_utilization_percent']['host_total'], 2)
+                context_data['cpu_utilization_percent'] = round(data['end'].get('cpu_utilization_percent', {}).get('host_total', 0.0), 2)
                 context_data['retransmits'] = data['end']['sum_sent'].get('retransmits', 0)
             except (json.JSONDecodeError, KeyError) as e:
                 logger.critical('fatal_failed_to_parse_iperf3_json_matrix_e', e=e)
@@ -155,8 +156,19 @@ class EthernetValidator:
             logger.critical('fatal_catastrophic_host_pc_failure_during_throughput_test_e', e=e)
             return ValidatorResult(passed=False, error_msg=f'Host Execution interrupted: {e}')
         finally:
-            if server_proc and server_proc.poll() is None:
-                logger.debug('[ETH] ZERO-LEAKAGE: Reaping Host PC iperf3 server daemon...')
-                server_proc.kill()
-                server_proc.communicate()
+            if server_proc is not None:
+                if server_proc.poll() is None:
+                    logger.debug('[ETH] ZERO-LEAKAGE: Reaping Host PC iperf3 server daemon...')
+                    server_proc.terminate()
+                    try:
+                        server_proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        server_proc.kill()
+                        server_proc.wait()
+                for pipe in (server_proc.stdout, server_proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
 

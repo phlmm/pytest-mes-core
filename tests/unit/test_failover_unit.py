@@ -3,12 +3,15 @@ Unit tests for FailoverTransport covering previously uncovered branches (20% →
 
 All transports are fully mocked — no hardware needed.
 """
-import time
 import threading
+import time
+from unittest.mock import MagicMock, PropertyMock, patch
+
 import pytest
-from unittest.mock import MagicMock, MagicMock, PropertyMock, patch
-from pytest_mes_core.transports.failover import FailoverTransport
+
 from pytest_mes_core.transports.base import CommandResult, TransportConnectionError
+from pytest_mes_core.transports.failover import FailoverTransport
+
 
 def _cmd_result(ok: bool=True, stdout: str='MES_PING') -> CommandResult:
     return CommandResult(command='echo MES_PING', stdout=stdout, stderr='', exited=0 if ok else 1, ok=ok, duration_s=0.01)
@@ -44,7 +47,7 @@ def test_init_no_watchdog_on_fallback_is_safe():
     """If fallback has no watchdog attribute, __init__ must not raise."""
     primary = MagicMock()
     fallback = MagicMock(spec=[])
-    router = FailoverTransport(primary, fallback)
+    FailoverTransport(primary, fallback)
 
 def test_connect_calls_both_transports():
     """connect() must connect primary and fallback and start recovery thread."""

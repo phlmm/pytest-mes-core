@@ -1,9 +1,12 @@
-import structlog
-import time
+import shlex
 import threading
-import logging
+import time
 from typing import List, Optional
+
+import structlog
+
 from pytest_mes_core.transports.base import DutTransport, TransportConnectionError
+
 logger = structlog.get_logger('mes_core.transports.chunking')
 
 class HostSideBuffer:
@@ -39,7 +42,7 @@ class HostSideBuffer:
             logger.warning('poll_interval_poll_interval_s_s_is_too_fast_flooring_to_0_5s_to_protect_dut_cpu', poll_interval_s=self.poll_interval_s)
         self._effective_poll_s = max(self.poll_interval_s, 0.5)
         logger.info('arming_asynchronous_vacuum_for_remote_path', remote_path=self.remote_path)
-        self._stop_event.clear()
+        self._stop_event = threading.Event()
         self._t0 = time.perf_counter()
         with self._lock:
             self._buffer.clear()
@@ -55,8 +58,9 @@ class HostSideBuffer:
         """
         logger.debug('[HostBuffer] ZERO-LEAKAGE: Disarming vacuum and reaping thread...')
         self._stop_event.set()
+        run_timeout = max(2.0, self.poll_interval_s * 1.5)
         if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=self._effective_poll_s + 0.5)
+            self._thread.join(timeout=run_timeout + 0.5)
             if self._thread.is_alive():
                 logger.warning('thread_join_timed_out_transport_socket_severely_hung')
         duration = round(time.perf_counter() - self._t0, 2)
@@ -72,7 +76,7 @@ class HostSideBuffer:
             try:
                 with self._lock:
                     start_line = self._lines_read + 1
-                cmd = f'tail -n +{start_line} {self.remote_path} 2>/dev/null'
+                cmd = f'tail -n +{start_line} {shlex.quote(self.remote_path)} 2>/dev/null'
                 is_failed_over = getattr(self.transport, 'is_failed_over', False)
                 if is_failed_over:
                     try:
@@ -80,12 +84,13 @@ class HostSideBuffer:
                         if fallback:
                             parser = getattr(fallback, 'parser', None)
                             if parser:
-                                new_lines = [l for l in parser.extract_lines()]
+                                new_lines = [line for line in parser.extract_lines()]
                                 if new_lines:
                                     with self._lock:
                                         self._buffer.extend(new_lines)
                                         self._lines_read += len(new_lines)
-                                    logger.debug('passive_rx_val_lines_from_watchdog_total_lines_read', val=len(new_lines), _lines_read=self._lines_read)
+                                        total_read = self._lines_read
+                                    logger.debug('passive_rx_val_lines_from_watchdog_total_lines_read', val=len(new_lines), _lines_read=total_read)
                     except Exception:
                         pass
                     self._stop_event.wait(timeout=self._effective_poll_s)
@@ -94,11 +99,12 @@ class HostSideBuffer:
                 logger.debug('tx_cmd', cmd=cmd)
                 res = self.transport.safe_run(cmd, timeout_s=run_timeout)
                 if res.ok and res.stdout:
-                    new_lines = [l for l in res.stdout.strip().split('\n') if l.strip()]
-                    if new_lines:
+                    raw_lines = res.stdout.splitlines()
+                    new_lines = [line.strip() for line in raw_lines if line.strip()]
+                    if raw_lines:
                         with self._lock:
                             self._buffer.extend(new_lines)
-                            self._lines_read += len(new_lines)
+                            self._lines_read += len(raw_lines)
                         logger.debug('rx_val_new_lines_extracted_total_lines_read', val=len(new_lines), _lines_read=self._lines_read)
             except TransportConnectionError:
                 with self._lock:

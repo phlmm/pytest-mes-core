@@ -1,11 +1,14 @@
-import anyio
+import re
+from typing import Any, Dict
+
 import structlog
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
-from pytest_mes_core.protocols import ValidatorResult
+
 from pytest_mes_core.config import MmioConfig
+from pytest_mes_core.protocols import ValidatorResult
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.mmio')
+_HEX_TOKEN_RE = re.compile(r'^(?:0[xX])?[0-9a-fA-F]+$')
 
 class MmioValidator:
     """
@@ -88,6 +91,8 @@ class MmioValidator:
         Returns:
             ValidatorResult: Pass/fail outcome of the raw write operation.
         """
+        if not _HEX_TOKEN_RE.fullmatch(write_val_hex.strip()):
+            raise ValueError(f'Invalid hex value for MMIO write: {write_val_hex!r}')
         context_data: Dict[str, Any] = {'address': cfg.address_hex, 'write_val': write_val_hex}
         logger.warning('=' * 60)
         logger.warning('danger_forcing_hardware_write_to_address_hex', address_hex=cfg.address_hex)

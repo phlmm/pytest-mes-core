@@ -16,11 +16,11 @@ guaranteeing no state leakage between test runs. This is critical because our pl
 registers global hooks and session-scoped fixtures.
 """
 
-import os
-import sys
 import json
-import pytest
+import os
 from pathlib import Path
+
+import pytest
 
 # All integration tests need PYTHONPATH set so the subprocess can find the source
 WORKSPACE_SRC = str(Path(__file__).parent.parent.parent.absolute() / "src")

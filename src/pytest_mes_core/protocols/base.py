@@ -1,5 +1,7 @@
-from typing import Dict, Any
-from pydantic import BaseModel, Field, ConfigDict, model_validator
+from typing import Any, Dict
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 
 # ==========================================
 # LAYER 3: APPLICATION TELEMETRY

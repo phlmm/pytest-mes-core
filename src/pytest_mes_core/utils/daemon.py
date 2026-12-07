@@ -1,10 +1,10 @@
-import time
-import queue
 import logging
-import threading
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import List, Optional
+
 
 class DaemonStartupError(Exception):
     pass
@@ -22,6 +22,7 @@ class DaemonProcess:
         self.ready_phrase = ready_phrase.lower() if ready_phrase else None
         self.proc: Optional[subprocess.Popen] = None
         self.stdout_log: List[str] = []
+        self._log_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._ready_event = threading.Event()
@@ -38,17 +39,35 @@ class DaemonProcess:
         Raises:
             DaemonStartupError: If the daemon crashes instantly or times out waiting.
         """
+        if self.proc and self.proc.poll() is None:
+            self.stop()
         self.logger.debug(f'[Daemon] Spawning background process: {self.cmd_str}')
+        self._stop_event.clear()
+        self._ready_event.clear()
+        with self._log_lock:
+            self.stdout_log.clear()
         self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         self._thread = threading.Thread(target=self._io_consumer, daemon=True)
         self._thread.start()
         if self.ready_phrase:
             self.logger.debug(f"[Daemon] Waiting up to {timeout_s}s for ready phrase: '{self.ready_phrase}'...")
-            is_ready = self._ready_event.wait(timeout=timeout_s)
+            deadline = time.monotonic() + timeout_s
+            is_ready = False
+            while time.monotonic() < deadline:
+                if self._ready_event.wait(timeout=0.05):
+                    is_ready = True
+                    break
+                if self.proc.poll() is not None and (not self._thread.is_alive()):
+                    break
             if not is_ready:
+                retcode = self.proc.poll()
                 self.stop()
-                crash_log = ''.join(self.stdout_log[-10:])
-                err_msg = f'Daemon timed out waiting for ready state. Output:\n{crash_log}'
+                with self._log_lock:
+                    crash_log = ''.join(self.stdout_log[-10:])
+                if retcode is not None:
+                    err_msg = f'Daemon crashed before ready state (code {retcode}). Output:\n{crash_log}'
+                else:
+                    err_msg = f'Daemon timed out waiting for ready state. Output:\n{crash_log}'
                 self.logger.critical(f'[Daemon] FATAL: {err_msg}')
                 raise DaemonStartupError(err_msg)
         else:
@@ -66,19 +85,25 @@ class DaemonProcess:
 
 
     def stop(self) -> None:
-        """ZERO-LEAKAGE: Terminates the daemon and reaps the worker thread."""
-        self._stop_event.set()
-        if self.proc and self.proc.poll() is None:
-            self.logger.debug(f'[Daemon] ZERO-LEAKAGE: Terminating PID {self.proc.pid}...')
-            self.proc.terminate()
+        """Terminate the daemon, drain output, and close handles."""
+        proc = self.proc
+        if proc and proc.poll() is None:
+            self.logger.debug(f'[Daemon] ZERO-LEAKAGE: Terminating PID {proc.pid}...')
+            proc.terminate()
             try:
-                self.proc.wait(timeout=2.0)
+                proc.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
-                self.logger.warning(f'[Daemon] Process refused SIGTERM. Executing SIGKILL.')
-                self.proc.kill()
-                self.proc.wait()
+                self.logger.warning('[Daemon] Process refused SIGTERM. Executing SIGKILL.')
+                proc.kill()
+                proc.wait()
+        self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
+        if proc and proc.stdout:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
         self.proc = None
 
 
@@ -91,7 +116,8 @@ class DaemonProcess:
                 break
             clean_line = line.strip()
             if clean_line:
-                self.stdout_log.append(clean_line + '\n')
+                with self._log_lock:
+                    self.stdout_log.append(clean_line + '\n')
                 if self.ready_phrase and (not self._ready_event.is_set()):
                     if self.ready_phrase in clean_line.lower():
                         self._ready_event.set()
@@ -108,8 +134,10 @@ class DaemonProcess:
         export_dir.mkdir(parents=True, exist_ok=True)
         filename = f'{Path(self.cmd[0]).name}_daemon_{int(time.time())}.log'
         filepath = export_dir / filename
+        with self._log_lock:
+            snapshot = list(self.stdout_log)
         with open(filepath, 'w') as f:
             f.write(f'DAEMON COMMAND: {self.cmd_str}\n')
             f.write('-' * 40 + '\n')
-            f.writelines(self.stdout_log)
+            f.writelines(snapshot)
         return filepath

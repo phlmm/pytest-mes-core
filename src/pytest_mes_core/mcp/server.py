@@ -1,8 +1,10 @@
-"""MCP server for pytest-mes-core — agent access to embedded test stations."""
+"""MCP server for pytest-mes-core - agent access to embedded test stations."""
 
 from __future__ import annotations
 
+import base64
 import json
+import shlex
 from pathlib import Path
 
 import structlog
@@ -13,24 +15,26 @@ except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
 
 from pytest_mes_core.mcp.station_manager import StationManager
+from pytest_mes_core.transports.base import TransportError, TransportTimeoutError
 
 logger = structlog.get_logger("mes_core.mcp.server")
 
-mcp = MCPServer(
-    "pytest-mes-core",
-    description=(
-        "Manufacturing execution & hardware validation engine for embedded systems. "
-        "Connect to test stations with embedded Linux boards and MCUs, "
-        "drive state machines, execute commands over SSH/UART failover, "
-        "run hardware protocol validators, control power supplies, "
-        "flash firmware, and collect factory telemetry."
-    ),
+_SERVER_DESCRIPTION = (
+    "Manufacturing execution & hardware validation engine for embedded systems. "
+    "Connect to test stations with embedded Linux boards and MCUs, "
+    "drive state machines, execute commands over SSH/UART failover, "
+    "run hardware protocol validators, control power supplies, "
+    "flash firmware, and collect factory telemetry."
 )
+try:
+    mcp = MCPServer("pytest-mes-core", description=_SERVER_DESCRIPTION)
+except TypeError:
+    mcp = MCPServer("pytest-mes-core")
 
 manager = StationManager()
 
 
-# ── Station Lifecycle ────────────────────────────────────────────
+# --- Station Lifecycle ---
 
 @mcp.tool()
 def station_connect(station_id: str, config_path: str) -> dict:
@@ -75,7 +79,7 @@ def station_discover() -> dict:
     return manager.discover()
 
 
-# ── State Machine Control ────────────────────────────────────────
+# --- State Machine Control ---
 
 @mcp.tool()
 def fsm_state(station_id: str) -> dict:
@@ -89,9 +93,15 @@ def fsm_state(station_id: str) -> dict:
     if fsm is None:
         return {"state": "NO_FSM", "error": "No State Machine configured for this station"}
     state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
+    is_alive = None
+    if hasattr(fsm, "verify_heartbeat"):
+        try:
+            is_alive = fsm.verify_heartbeat()
+        except Exception:
+            is_alive = False
     return {
         "state": state_name,
-        "is_alive": fsm.verify_heartbeat() if hasattr(fsm, "verify_heartbeat") else None,
+        "is_alive": is_alive,
     }
 
 
@@ -106,9 +116,12 @@ def fsm_boot_to_os(station_id: str) -> dict:
     fsm = station.get("fsm")
     if fsm is None:
         return {"success": False, "error": "No State Machine configured"}
-    fsm.boot_to_os()
-    state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
-    return {"success": True, "state": state_name}
+    try:
+        fsm.boot_to_os()
+        state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
+        return {"success": True, "state": state_name}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -122,9 +135,12 @@ def fsm_boot_to_bootloader(station_id: str) -> dict:
     fsm = station.get("fsm")
     if fsm is None:
         return {"success": False, "error": "No State Machine configured"}
-    fsm.boot_to_bootloader()
-    state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
-    return {"success": True, "state": state_name}
+    try:
+        fsm.boot_to_bootloader()
+        state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
+        return {"success": True, "state": state_name}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -138,9 +154,12 @@ def fsm_boot_to_recovery(station_id: str) -> dict:
     fsm = station.get("fsm")
     if fsm is None:
         return {"success": False, "error": "No State Machine configured"}
-    fsm.boot_to_recovery()
-    state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
-    return {"success": True, "state": state_name}
+    try:
+        fsm.boot_to_recovery()
+        state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
+        return {"success": True, "state": state_name}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -152,16 +171,19 @@ def fsm_power_off(station_id: str) -> dict:
     """
     station = manager.get_station(station_id)
     fsm = station.get("fsm")
-    if fsm is None:
-        # Fallback to direct PSU control if no FSM
-        psu = station.get("psu")
-        if psu:
-            psu.disable_output()
-            return {"success": True, "state": "POWER_OFF_DIRECT"}
-        return {"success": False, "error": "Neither FSM nor PSU configured"}
-    fsm.power_off()
-    state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
-    return {"success": True, "state": state_name}
+    try:
+        if fsm is None:
+            # Fallback to direct PSU control if no FSM
+            psu = station.get("psu")
+            if psu:
+                psu.disable_output()
+                return {"success": True, "state": "POWER_OFF_DIRECT"}
+            return {"success": False, "error": "Neither FSM nor PSU configured"}
+        fsm.power_off()
+        state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
+        return {"success": True, "state": state_name}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -173,15 +195,18 @@ def fsm_energize(station_id: str) -> dict:
     """
     station = manager.get_station(station_id)
     fsm = station.get("fsm")
-    if fsm is None:
-        psu = station.get("psu")
-        if psu:
-            psu.enable_output()
-            return {"success": True, "state": "ENERGIZED_DIRECT"}
-        return {"success": False, "error": "Neither FSM nor PSU configured"}
-    fsm.energize()
-    state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
-    return {"success": True, "state": state_name}
+    try:
+        if fsm is None:
+            psu = station.get("psu")
+            if psu:
+                psu.enable_output()
+                return {"success": True, "state": "ENERGIZED_DIRECT"}
+            return {"success": False, "error": "Neither FSM nor PSU configured"}
+        fsm.energize()
+        state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
+        return {"success": True, "state": state_name}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -195,11 +220,14 @@ def fsm_mark_dirty(station_id: str) -> dict:
     fsm = station.get("fsm")
     if fsm is None:
         return {"success": False, "error": "No State Machine configured"}
-    fsm.mark_dirty()
-    return {"success": True, "state": "DIRTY"}
+    try:
+        fsm.mark_dirty()
+        return {"success": True, "state": "DIRTY"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
-# ── Command Execution ────────────────────────────────────────────
+# --- Command Execution ---
 
 @mcp.tool()
 def board_run(
@@ -217,8 +245,28 @@ def board_run(
         check_exit_code: If true, marks ok=False on non-zero exit code.
     """
     station = manager.get_station(station_id)
-    transport = station["transport"]
-    result = transport.safe_run(command, timeout_s=timeout, check_exit_code=check_exit_code)
+    transport = station.get("transport")
+    if transport is None:
+        return {"error": "No shell transport configured"}
+    if not getattr(transport, "is_connected", True) and hasattr(transport, "connect"):
+        try:
+            transport.connect()
+        except Exception as e:
+            return {"error": f"Transport is offline: {e}"}
+    try:
+        result = transport.safe_run(
+            command, timeout_s=timeout, check_exit_code=False, auto_retry=True
+        )
+    except Exception as e:
+        return {
+            "command": command,
+            "stdout": "",
+            "stderr": str(e),
+            "exit_code": -1,
+            "ok": False,
+            "duration_s": 0.0,
+            "error": str(e),
+        }
     return {
         "command": result.command,
         "stdout": result.stdout,
@@ -242,13 +290,29 @@ def board_run_ssh(
         station_id: Station identifier.
         command: Shell command to execute.
         timeout: Maximum seconds to wait.
-        check_exit_code: If true, marks ok=False on non-zero exit code.
+        check_exit_code: Deprecated compatibility flag; non-zero commands return ok=False without raising.
     """
     station = manager.get_station(station_id)
     ssh = station.get("ssh")
-    if not ssh or not ssh.is_connected:
-        return {"error": "SSH transport is offline or not configured"}
-    result = ssh.safe_run(command, timeout_s=timeout, check_exit_code=check_exit_code)
+    if not ssh:
+        return {"error": "SSH transport is not configured"}
+    if not ssh.is_connected:
+        try:
+            ssh.connect()
+        except Exception as e:
+            return {"error": f"SSH transport is offline: {e}"}
+    try:
+        result = ssh.safe_run(command, timeout_s=timeout, check_exit_code=False)
+    except Exception as e:
+        return {
+            "command": command,
+            "stdout": "",
+            "stderr": str(e),
+            "exit_code": -1,
+            "ok": False,
+            "duration_s": 0.0,
+            "error": str(e),
+        }
     return {
         "command": result.command,
         "stdout": result.stdout,
@@ -272,13 +336,29 @@ def board_run_serial(
         station_id: Station identifier.
         command: Shell command to execute.
         timeout: Maximum seconds to wait.
-        check_exit_code: If true, marks ok=False on non-zero exit code.
+        check_exit_code: Deprecated compatibility flag; non-zero commands return ok=False without raising.
     """
     station = manager.get_station(station_id)
     serial = station.get("serial")
-    if not serial or not serial.is_connected:
-        return {"error": "Serial transport is offline or not configured"}
-    result = serial.safe_run(command, timeout_s=timeout, check_exit_code=check_exit_code)
+    if not serial:
+        return {"error": "Serial transport is not configured"}
+    if not serial.is_connected:
+        try:
+            serial.connect()
+        except Exception as e:
+            return {"error": f"Serial transport is offline: {e}"}
+    try:
+        result = serial.safe_run(command, timeout_s=timeout, check_exit_code=False)
+    except Exception as e:
+        return {
+            "command": command,
+            "stdout": "",
+            "stderr": str(e),
+            "exit_code": -1,
+            "ok": False,
+            "duration_s": 0.0,
+            "error": str(e),
+        }
     return {
         "command": result.command,
         "stdout": result.stdout,
@@ -291,19 +371,29 @@ def board_run_serial(
 
 @mcp.tool()
 def board_expect(station_id: str, pattern: str, timeout: float = 30.0) -> dict:
-    """Wait for a regex pattern on the serial stream.
+    """Wait for a literal substring pattern on the ANSI-stripped serial stream.
 
     Args:
         station_id: Station identifier.
-        pattern: Regex pattern to match.
+        pattern: Literal substring to match.
         timeout: Maximum seconds to wait.
     """
     station = manager.get_station(station_id)
     serial = station.get("serial")
     if not serial:
         return {"matched": False, "error": "No serial transport configured"}
-    matched = serial.expect(pattern, timeout_s=timeout)
-    return {"matched": matched, "pattern": pattern}
+    if not getattr(serial, "is_connected", True) and hasattr(serial, "connect"):
+        try:
+            serial.connect()
+        except Exception as e:
+            return {"matched": False, "pattern": pattern, "error": f"Serial transport is offline: {e}"}
+    try:
+        matched = serial.expect(pattern, timeout_s=timeout)
+    except (TransportTimeoutError, TransportError) as e:
+        return {"matched": False, "pattern": pattern, "error": str(e)}
+    if isinstance(matched, str):
+        return {"matched": True, "output": matched, "pattern": pattern}
+    return {"matched": bool(matched), "pattern": pattern}
 
 
 @mcp.tool()
@@ -318,11 +408,12 @@ def board_raw_write(station_id: str, data: str) -> dict:
     serial = station.get("serial")
     if not serial or not serial.is_connected:
         return {"error": "Serial port is not open"}
-    serial.raw_write(data.encode("utf-8"))
-    return {"success": True, "bytes_written": len(data.encode("utf-8"))}
+    payload = data.encode("utf-8")
+    serial.raw_write(payload)
+    return {"success": True, "bytes_written": len(payload)}
 
 
-# ── System Info & Manifest ───────────────────────────────────────
+# --- System Info & Manifest ---
 
 @mcp.tool()
 def manifest_harvest(station_id: str) -> dict:
@@ -332,11 +423,17 @@ def manifest_harvest(station_id: str) -> dict:
         station_id: Station identifier.
     """
     station = manager.get_station(station_id)
+    transport = station.get("transport")
+    if not transport:
+        return {"error": "No shell transport configured"}
     from pytest_mes_core.manifest import ManifestScraper
 
-    scraper = ManifestScraper(station["transport"])
-    manifest = scraper.harvest()
-    return manifest.model_dump()
+    try:
+        scraper = ManifestScraper(transport)
+        manifest = scraper.harvest()
+        return manifest.model_dump()
+    except Exception as e:
+        return {"error": str(e)}
 
 
 @mcp.tool()
@@ -348,13 +445,16 @@ def board_read_file(station_id: str, path: str) -> dict:
         path: Absolute path on the target.
     """
     station = manager.get_station(station_id)
-    result = station["transport"].safe_run(f"cat {path}", check_exit_code=False)
-    return {"path": path, "content": result.stdout, "ok": result.ok}
+    try:
+        result = station["transport"].safe_run(f"cat {shlex.quote(path)}", check_exit_code=False)
+        return {"path": path, "content": result.stdout, "ok": result.ok}
+    except Exception as e:
+        return {"path": path, "content": "", "ok": False, "error": str(e)}
 
 
 @mcp.tool()
 def board_write_file(station_id: str, path: str, content: str) -> dict:
-    """Write string content to a file on the target board via heredoc.
+    """Write string content to a file on the target board via base64 encoding.
 
     Args:
         station_id: Station identifier.
@@ -362,9 +462,13 @@ def board_write_file(station_id: str, path: str, content: str) -> dict:
         content: Text content to write.
     """
     station = manager.get_station(station_id)
-    cmd = f"cat << 'MES_EOF' > {path}\n{content}\nMES_EOF"
-    result = station["transport"].safe_run(cmd, check_exit_code=True)
-    return {"path": path, "success": result.ok, "exit_code": result.exited}
+    b64 = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    cmd = f"printf '%s' '{b64}' | base64 -d > {shlex.quote(path)}"
+    try:
+        result = station["transport"].safe_run(cmd, check_exit_code=False)
+        return {"path": path, "success": result.ok, "exit_code": result.exited}
+    except Exception as e:
+        return {"path": path, "success": False, "exit_code": -1, "error": str(e)}
 
 
 @mcp.tool()
@@ -376,11 +480,11 @@ def board_file_exists(station_id: str, path: str) -> dict:
         path: Path to test.
     """
     station = manager.get_station(station_id)
-    result = station["transport"].safe_run(f"test -e {path}", check_exit_code=False)
+    result = station["transport"].safe_run(f"test -e {shlex.quote(path)}", check_exit_code=False)
     return {"path": path, "exists": result.ok}
 
 
-# ── Protocol Validators ──────────────────────────────────────────
+# --- Protocol Validators ---
 
 @mcp.tool()
 def validate_ethernet_link(station_id: str, interface_key: str = "primary") -> dict:
@@ -451,9 +555,12 @@ def validate_i2c_bus(station_id: str, bus: int = 0) -> dict:
     station = manager.get_station(station_id)
     from pytest_mes_core.protocols.i2c_bus import I2cBus
 
-    i2c = I2cBus(station["transport"])
-    devices = i2c.detect(bus)
-    return {"bus": bus, "devices": [f"0x{addr:02x}" for addr in devices]}
+    try:
+        i2c = I2cBus(station["transport"])
+        devices = i2c.detect(bus)
+        return {"bus": bus, "devices": [f"0x{addr:02x}" for addr in devices]}
+    except Exception as e:
+        return {"bus": bus, "devices": [], "error": str(e)}
 
 
 @mcp.tool()
@@ -534,7 +641,7 @@ def validate_gpio_loopback(station_id: str, loopback_key: str = "primary") -> di
     return result.model_dump()
 
 
-# ── Hardware Buses & Sysfs ───────────────────────────────────────
+# --- Hardware Buses & Sysfs ---
 
 @mcp.tool()
 def i2c_read_byte(station_id: str, bus: int, chip_addr: str, reg_addr: str) -> dict:
@@ -549,9 +656,12 @@ def i2c_read_byte(station_id: str, bus: int, chip_addr: str, reg_addr: str) -> d
     station = manager.get_station(station_id)
     from pytest_mes_core.protocols.i2c_bus import I2cBus
 
-    i2c = I2cBus(station["transport"])
-    val = i2c.get_byte(bus, chip_addr, reg_addr)
-    return {"bus": bus, "chip": chip_addr, "reg": reg_addr, "value": f"0x{val:02x}", "int_val": val}
+    try:
+        i2c = I2cBus(station["transport"])
+        val = i2c.get_byte(bus, chip_addr, reg_addr)
+        return {"bus": bus, "chip": chip_addr, "reg": reg_addr, "value": f"0x{val:02x}", "int_val": val}
+    except Exception as e:
+        return {"bus": bus, "chip": chip_addr, "reg": reg_addr, "error": str(e)}
 
 
 @mcp.tool()
@@ -568,9 +678,12 @@ def i2c_write_byte(station_id: str, bus: int, chip_addr: str, reg_addr: str, val
     station = manager.get_station(station_id)
     from pytest_mes_core.protocols.i2c_bus import I2cBus
 
-    i2c = I2cBus(station["transport"])
-    i2c.set_byte(bus, chip_addr, reg_addr, value)
-    return {"success": True}
+    try:
+        i2c = I2cBus(station["transport"])
+        i2c.set_byte(bus, chip_addr, reg_addr, value)
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -582,7 +695,7 @@ def sysfs_read(station_id: str, path: str) -> dict:
         path: Path in /sys/.
     """
     station = manager.get_station(station_id)
-    result = station["transport"].safe_run(f"cat {path}", check_exit_code=False)
+    result = station["transport"].safe_run(f"cat {shlex.quote(path)}", check_exit_code=False)
     return {"path": path, "value": result.stdout.strip(), "ok": result.ok}
 
 
@@ -596,11 +709,20 @@ def sysfs_write(station_id: str, path: str, value: str) -> dict:
         value: Value to write.
     """
     station = manager.get_station(station_id)
-    result = station["transport"].safe_run(f"echo '{value}' > {path}", check_exit_code=True)
-    return {"path": path, "value": value, "success": result.ok}
+    escaped_val = value.replace("'", "'\"'\"'")
+    try:
+        result = station["transport"].safe_run(
+            f"echo '{escaped_val}' > {shlex.quote(path)}", check_exit_code=False
+        )
+        out = {"path": path, "value": value, "success": result.ok}
+        if not result.ok and result.stderr.strip():
+            out["error"] = result.stderr.strip()
+        return out
+    except Exception as e:
+        return {"path": path, "value": value, "success": False, "error": str(e)}
 
 
-# ── Power Supply Control ─────────────────────────────────────────
+# --- Power Supply Control ---
 
 @mcp.tool()
 def psu_enable_output(station_id: str) -> dict:
@@ -609,8 +731,11 @@ def psu_enable_output(station_id: str) -> dict:
     psu = station.get("psu")
     if not psu:
         return {"success": False, "error": "No PSU configured"}
-    psu.enable_output()
-    return {"success": True}
+    try:
+        psu.enable_output()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -620,8 +745,11 @@ def psu_disable_output(station_id: str) -> dict:
     psu = station.get("psu")
     if not psu:
         return {"success": False, "error": "No PSU configured"}
-    psu.disable_output()
-    return {"success": True}
+    try:
+        psu.disable_output()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -631,8 +759,11 @@ def psu_set_voltage(station_id: str, voltage: float) -> dict:
     psu = station.get("psu")
     if not psu:
         return {"success": False, "error": "No PSU configured"}
-    psu.set_voltage(voltage)
-    return {"success": True, "voltage_v": voltage}
+    try:
+        psu.set_voltage(voltage)
+        return {"success": True, "voltage_v": voltage}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -642,11 +773,14 @@ def psu_set_current_limit(station_id: str, current: float) -> dict:
     psu = station.get("psu")
     if not psu:
         return {"success": False, "error": "No PSU configured"}
-    if hasattr(psu, "set_current_limit"):
-        psu.set_current_limit(current)
-    elif hasattr(psu, "set_current"):
-        psu.set_current(current)
-    return {"success": True, "current_a": current}
+    try:
+        if hasattr(psu, "set_current_limit"):
+            psu.set_current_limit(current)
+        elif hasattr(psu, "set_current"):
+            psu.set_current(current)
+        return {"success": True, "current_a": current}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -656,30 +790,47 @@ def psu_measure(station_id: str) -> dict:
     psu = station.get("psu")
     if not psu:
         return {"success": False, "error": "No PSU configured"}
-    res = {
-        "success": True,
-        "voltage_v": psu.measure_voltage(),
-        "current_a": psu.measure_current(),
-    }
-    if hasattr(psu, "read_power"):
-        try:
-            res["power_w"] = psu.read_power()
-        except Exception:
-            pass
-    if hasattr(psu, "read_temperature"):
-        try:
-            res["temperature_c"] = psu.read_temperature()
-        except Exception:
-            pass
-    if hasattr(psu, "read_input_voltage"):
-        try:
-            res["input_voltage_v"] = psu.read_input_voltage()
-        except Exception:
-            pass
-    return res
+    try:
+        # Read full telemetry in one serial transaction on FNIRSI DPS150.
+        if type(psu).__name__ == "DPS150" and hasattr(psu, "read_state"):
+            state = psu.read_state()
+            if not isinstance(state, dict):
+                return {"success": False, "error": "Failed to read state from power supply"}
+            return {
+                "success": True,
+                "voltage_v": state["output_voltage"],
+                "current_a": state["output_current"],
+                "power_w": state["output_power"],
+                "temperature_c": state["temperature"],
+                "input_voltage_v": state["input_voltage"],
+            }
+
+        res = {
+            "success": True,
+            "voltage_v": psu.measure_voltage(),
+            "current_a": psu.measure_current(),
+        }
+        if hasattr(psu, "read_power"):
+            try:
+                res["power_w"] = psu.read_power()
+            except Exception:
+                pass
+        if hasattr(psu, "read_temperature"):
+            try:
+                res["temperature_c"] = psu.read_temperature()
+            except Exception:
+                pass
+        if hasattr(psu, "read_input_voltage"):
+            try:
+                res["input_voltage_v"] = psu.read_input_voltage()
+            except Exception:
+                pass
+        return res
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
-# ── Provisioning & Flashing ──────────────────────────────────────
+# --- Provisioning & Flashing ---
 
 @mcp.tool()
 def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") -> dict:
@@ -691,20 +842,31 @@ def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") 
         mux_key: SD-Mux identifier in station config (default: 'factory_media').
     """
     station = manager.get_station(station_id)
-    sd_mux = station.get("sd_mux")
-    if not sd_mux:
-        config = station["config"]
-        if mux_key not in config.usb_sd_mux:
-            if config.usb_sd_mux:
-                mux_cfg = next(iter(config.usb_sd_mux.values()))
-            else:
-                return {"error": f"No usb_sd_mux found with key '{mux_key}' in station config"}
-        else:
-            mux_cfg = config.usb_sd_mux[mux_key]
+    sd_muxes = station.get("sd_muxes") or {}
+    sd_mux = sd_muxes.get(mux_key)
+    config = station["config"]
+    cfg_muxes = getattr(config, "usb_sd_mux", None)
+    if (
+        sd_mux is None
+        and mux_key == "factory_media"
+        and station.get("sd_mux") is not None
+        and (
+            not cfg_muxes
+            or not isinstance(cfg_muxes, dict)
+            or "factory_media" in cfg_muxes
+        )
+    ):
+        sd_mux = station["sd_mux"]
+    if sd_mux is None:
+        if not isinstance(cfg_muxes, dict) or mux_key not in cfg_muxes:
+            return {"error": f"No usb_sd_mux found with key '{mux_key}' in station config"}
         from pytest_mes_core.host_adapters.sd_mux import HostUsbSdMuxAdapter
 
-        sd_mux = HostUsbSdMuxAdapter(mux_cfg)
-        station["sd_mux"] = sd_mux
+        sd_mux = HostUsbSdMuxAdapter(cfg_muxes[mux_key])
+        sd_muxes[mux_key] = sd_mux
+        station["sd_muxes"] = sd_muxes
+        if mux_key == "factory_media" and not station.get("sd_mux"):
+            station["sd_mux"] = sd_mux
 
     try:
         sd_mux._set_mux_state(mode)
@@ -722,17 +884,13 @@ def flash_tezi(station_id: str, image_path: str = "", tezi_key: str = "os_ram_lo
     Args:
         station_id: Station identifier.
         image_path: Path to TEZI payload directory. Defaults to tezi_folder_path in station config.
-        tezi_key: Key in tezi_provisioning config (defaults to 'os_ram_loader' or first available).
+        tezi_key: Key in tezi_provisioning config (defaults to 'os_ram_loader').
     """
     station = manager.get_station(station_id)
     config = station["config"]
-    if tezi_key not in config.tezi_provisioning:
-        if config.tezi_provisioning:
-            tezi_cfg = next(iter(config.tezi_provisioning.values()))
-        else:
-            return {"error": f"Tezi key '{tezi_key}' not in station config"}
-    else:
-        tezi_cfg = config.tezi_provisioning[tezi_key]
+    if not isinstance(getattr(config, "tezi_provisioning", None), dict) or tezi_key not in config.tezi_provisioning:
+        return {"error": f"Tezi key '{tezi_key}' not in station config"}
+    tezi_cfg = config.tezi_provisioning[tezi_key]
 
     from pytest_mes_core.provisioning.tezi_uuu import UuuTeziProvisioner
 
@@ -745,12 +903,15 @@ def flash_tezi(station_id: str, image_path: str = "", tezi_key: str = "os_ram_lo
         wait_for_recovery_s=recovery_timeout,
         flash_timeout_s=flash_timeout,
     )
-    success = provisioner.provision(
-        image_path=target_path,
-        serial_client=station.get("serial"),
-        fsm=station.get("fsm"),
-    )
-    return {"success": success}
+    try:
+        success = provisioner.provision(
+            image_path=target_path,
+            serial_client=station.get("serial"),
+            fsm=station.get("fsm"),
+        )
+        return {"success": success}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -766,12 +927,15 @@ def flash_mcu(station_id: str, firmware_path: str, base_address: int = 0x0800000
     swd = station.get("swd") or station.get("mcu_probe")
     if not swd:
         return {"error": "No MCU debug probe (SWD) transport configured for station"}
-    provisioner = McuProvisioner(swd)
-    success = provisioner.flash_firmware(Path(firmware_path), base_address=base_address)
-    return {"success": success}
+    try:
+        provisioner = McuProvisioner(swd)
+        success = provisioner.flash_firmware(Path(firmware_path), base_address=base_address)
+        return {"success": success}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
-# ── U-Boot ───────────────────────────────────────────────────────
+# --- U-Boot ---
 
 @mcp.tool()
 def uboot_env_get(station_id: str, variable: str) -> dict:
@@ -782,9 +946,12 @@ def uboot_env_get(station_id: str, variable: str) -> dict:
     serial = station.get("serial")
     if not serial:
         return {"error": "No serial transport available for U-Boot"}
-    uboot = UBootShell(serial)
-    val = uboot.get_var(variable)
-    return {"variable": variable, "value": val}
+    try:
+        uboot = UBootShell(serial)
+        val = uboot.get_var(variable)
+        return {"variable": variable, "value": val}
+    except Exception as e:
+        return {"variable": variable, "error": str(e)}
 
 
 @mcp.tool()
@@ -796,9 +963,12 @@ def uboot_env_set(station_id: str, variable: str, value: str) -> dict:
     serial = station.get("serial")
     if not serial:
         return {"error": "No serial transport available for U-Boot"}
-    uboot = UBootShell(serial)
-    uboot.set_var(variable, value)
-    return {"success": True, "variable": variable, "value": value}
+    try:
+        uboot = UBootShell(serial)
+        uboot.set_var(variable, value)
+        return {"success": True, "variable": variable, "value": value}
+    except Exception as e:
+        return {"success": False, "variable": variable, "error": str(e)}
 
 
 @mcp.tool()
@@ -810,9 +980,12 @@ def uboot_save_env(station_id: str) -> dict:
     serial = station.get("serial")
     if not serial:
         return {"error": "No serial transport available for U-Boot"}
-    uboot = UBootShell(serial)
-    uboot.save_env()
-    return {"success": True}
+    try:
+        uboot = UBootShell(serial)
+        uboot.save_env()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @mcp.tool()
@@ -824,42 +997,54 @@ def uboot_ping(station_id: str, ip: str) -> dict:
     serial = station.get("serial")
     if not serial:
         return {"error": "No serial transport available for U-Boot"}
-    uboot = UBootShell(serial)
-    alive = uboot.ping(ip)
-    return {"ip": ip, "is_alive": alive}
+    try:
+        uboot = UBootShell(serial)
+        alive = uboot.ping(ip)
+        return {"ip": ip, "is_alive": alive}
+    except Exception as e:
+        return {"ip": ip, "is_alive": False, "error": str(e)}
 
 
-# ── Kernel Debug & Watchdog ──────────────────────────────────────
+# --- Kernel Debug & Watchdog ---
 
 @mcp.tool()
 def kernel_dmesg(station_id: str, filter_pattern: str = "", lines: int = 50) -> dict:
     """Get kernel log (dmesg) with optional grep filter."""
     station = manager.get_station(station_id)
+    lines = max(1, int(lines))
     cmd = "dmesg"
     if filter_pattern:
-        cmd += f" | grep -i '{filter_pattern}'"
+        cmd += f" | grep -iE -- {shlex.quote(filter_pattern)}"
     cmd += f" | tail -n {lines}"
-    result = station["transport"].safe_run(cmd, check_exit_code=False)
-    return {"output": result.stdout, "filter": filter_pattern}
+    try:
+        result = station["transport"].safe_run(cmd, check_exit_code=False)
+        return {"output": result.stdout, "filter": filter_pattern}
+    except Exception as e:
+        return {"output": "", "filter": filter_pattern, "error": str(e)}
 
 
 @mcp.tool()
 def kernel_config_check(station_id: str, config_name: str) -> dict:
     """Check running kernel CONFIG_* setting in /proc/config.gz."""
     station = manager.get_station(station_id)
-    cmd = f"zcat /proc/config.gz | grep -w '{config_name}'"
-    result = station["transport"].safe_run(cmd, check_exit_code=False)
-    return {"config": config_name, "value": result.stdout.strip(), "present": result.ok}
+    cmd = f"zcat /proc/config.gz | grep -w -- {shlex.quote(config_name)}"
+    try:
+        result = station["transport"].safe_run(cmd, check_exit_code=False)
+        return {"config": config_name, "value": result.stdout.strip(), "present": result.ok}
+    except Exception as e:
+        return {"config": config_name, "value": "", "present": False, "error": str(e)}
 
 
 @mcp.tool()
 def device_tree_read(station_id: str, path: str) -> dict:
     """Read a device tree property from /proc/device-tree."""
+    if ".." in Path(path).parts:
+        return {"path": path, "value": None, "error": "Invalid device tree path"}
     station = manager.get_station(station_id)
+    rel = path.lstrip("/")
     for base in ["/proc/device-tree", "/sys/firmware/devicetree/base"]:
-        result = station["transport"].safe_run(
-            f"cat {base}/{path.lstrip('/')}", check_exit_code=False
-        )
+        target = shlex.quote(f"{base}/{rel}")
+        result = station["transport"].safe_run(f"cat {target}", check_exit_code=False)
         if result.ok:
             return {"path": path, "value": result.stdout.strip().rstrip("\x00")}
     return {"path": path, "value": None, "error": "Property not found"}
@@ -879,7 +1064,7 @@ def watchdog_status(station_id: str) -> dict:
     }
 
 
-# ── Resources ────────────────────────────────────────────────────
+# --- Resources ---
 
 @mcp.resource("stations://list")
 def resource_stations_list() -> str:
@@ -902,10 +1087,10 @@ def resource_station_state(station_id: str) -> str:
 def resource_station_config(station_id: str) -> str:
     """Station configuration dictionary."""
     station = manager.get_station(station_id)
-    return json.dumps(station["config"].model_dump(), indent=2)
+    return json.dumps(station["config"].model_dump(mode="json"), indent=2, default=str)
 
 
-# ── Prompts ──────────────────────────────────────────────────────
+# --- Prompts ---
 
 @mcp.prompt()
 def board_health_check(station_id: str) -> str:
@@ -940,11 +1125,17 @@ def debug_boot_failure(station_id: str) -> str:
 Synthesize the failure mechanism and suggest recovery actions."""
 
 
-# ── CLI Entry Point ──────────────────────────────────────────────
+# --- CLI Entry Point ---
 
 def main():
     """Main CLI entrypoint for pytest-mes-mcp."""
-    mcp.run()
+    import atexit
+
+    atexit.register(manager.disconnect_all)
+    try:
+        mcp.run()
+    finally:
+        manager.disconnect_all()
 
 
 if __name__ == "__main__":

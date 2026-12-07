@@ -1,8 +1,10 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
-from pathlib import Path
-from pytest_mes_core.provisioning.tezi_uuu import UuuTeziProvisioner
+
 from pytest_mes_core.provisioning.base import ProvisioningError
+from pytest_mes_core.provisioning.tezi_uuu import UuuTeziProvisioner
+
 
 @patch('pytest_mes_core.provisioning.tezi_uuu.subprocess.run')
 def test_tezi_usb_topology_binding_respects_usb_path(mock_run):
@@ -51,7 +53,7 @@ def test_tezi_provision_disconnects_serial_client_on_success(mock_is_device, moc
     mock_proc = MagicMock()
     mock_proc.execute.return_value = MagicMock(returncode=0, stdout='100%] Done', duration_s=1.0)
     mock_live_process.return_value = mock_proc
-    from pytest_mes_core.events import PromptDetected, BootDataReceived
+    from pytest_mes_core.events import BootDataReceived, PromptDetected
     events = [PromptDetected(prompt_type='tezi_shell_hash', elapsed_s=0.1), BootDataReceived(line='__MES_TX_OK__', elapsed_s=0.2), BootDataReceived(line='__MES_MEDIA_OK__', elapsed_s=0.3), PromptDetected(prompt_type='post_install_login', elapsed_s=0.4)]
     with patch('pytest_mes_core.state_machine.UartEventStream') as mock_stream_cls:
         mock_stream = MagicMock()
@@ -96,7 +98,7 @@ def test_tezi_provision_media_check_ok(mock_is_device, mock_live_process, tmp_pa
     mock_proc = MagicMock()
     mock_proc.execute.return_value = MagicMock(returncode=0, stdout='100%] Done', duration_s=1.0)
     mock_live_process.return_value = mock_proc
-    from pytest_mes_core.events import PromptDetected, BootDataReceived
+    from pytest_mes_core.events import BootDataReceived, PromptDetected
     events = [PromptDetected(prompt_type='tezi_shell_hash', elapsed_s=0.1), BootDataReceived(line='__MES_TX_OK__', elapsed_s=0.2), BootDataReceived(line='__MES_MEDIA_OK__', elapsed_s=0.3), PromptDetected(prompt_type='post_install_login', elapsed_s=0.4)]
     with patch('pytest_mes_core.state_machine.UartEventStream') as mock_stream_cls:
         mock_stream = MagicMock()
@@ -122,7 +124,7 @@ def test_tezi_provision_media_check_missing_raises_error(mock_is_device, mock_li
     mock_proc = MagicMock()
     mock_proc.execute.return_value = MagicMock(returncode=0, stdout='100%] Done', duration_s=1.0)
     mock_live_process.return_value = mock_proc
-    from pytest_mes_core.events import PromptDetected, BootDataReceived
+    from pytest_mes_core.events import BootDataReceived, PromptDetected
     events = [PromptDetected(prompt_type='tezi_shell_hash', elapsed_s=0.1), BootDataReceived(line='__MES_TX_OK__', elapsed_s=0.2), BootDataReceived(line='__MES_MEDIA_MISSING__', elapsed_s=0.3)]
     with patch('pytest_mes_core.state_machine.UartEventStream') as mock_stream_cls:
         mock_stream = MagicMock()
@@ -154,7 +156,7 @@ def test_tezi_provision_media_check_timeout_raises_error(mock_perf, mock_is_devi
             return 100.0
         return 1.0
     mock_perf.side_effect = fake_perf
-    from pytest_mes_core.events import PromptDetected, BootDataReceived
+    from pytest_mes_core.events import BootDataReceived, PromptDetected
     events = [PromptDetected(prompt_type='tezi_shell_hash', elapsed_s=0.1), BootDataReceived(line='__MES_TX_OK__', elapsed_s=0.2), BootDataReceived(line='random line', elapsed_s=0.3)]
     with patch('pytest_mes_core.state_machine.UartEventStream') as mock_stream_cls:
         mock_stream = MagicMock()
@@ -176,7 +178,7 @@ def test_tezi_provision_media_check_ignores_command_echo(mock_is_device, mock_li
     mock_proc = MagicMock()
     mock_proc.execute.return_value = MagicMock(returncode=0, stdout='100%] Done', duration_s=1.0)
     mock_live_process.return_value = mock_proc
-    from pytest_mes_core.events import PromptDetected, BootDataReceived
+    from pytest_mes_core.events import BootDataReceived, PromptDetected
     events = [PromptDetected(prompt_type='tezi_shell_hash', elapsed_s=0.1), BootDataReceived(line='__MES_TX_OK__', elapsed_s=0.2), BootDataReceived(line='attempt=1; media_found=0; while [ $attempt -le 10 ]; do emmc_base=""; for b in /sys/block/*boot0; do if [ -e "$b" ]; then b_name="${b##*/}"; emmc_base="${b_name%boot0}"; break; fi; done; for d in /sys/block/sd* /sys/block/mmcblk*; do if [ -d "$d" ]; then d_name="${d##*/}"; if [ -n "$emmc_base" ]; then case "$d_name" in "$emmc_base"*) continue;; esac; fi; if [ -f "$d/removable" ] && [ "$(cat $d/removable)" = "1" ]; then media_found=1; break; fi; fi; done; if [ "$media_found" = "1" ]; then break; fi; attempt=$((attempt+1)); sleep 1; done; if [ "$media_found" = "1" ]; then echo "__MES_ME""DIA_OK__"; else echo "__MES_MEDIA""_MISSING__"; fi', elapsed_s=0.3), BootDataReceived(line='__MES_MEDIA_MISSING__', elapsed_s=0.4)]
     with patch('pytest_mes_core.state_machine.UartEventStream') as mock_stream_cls:
         mock_stream = MagicMock()
@@ -198,7 +200,7 @@ def test_tezi_provision_media_check_ignores_command_echo_success(mock_is_device,
     mock_proc = MagicMock()
     mock_proc.execute.return_value = MagicMock(returncode=0, stdout='100%] Done', duration_s=1.0)
     mock_live_process.return_value = mock_proc
-    from pytest_mes_core.events import PromptDetected, BootDataReceived
+    from pytest_mes_core.events import BootDataReceived, PromptDetected
     events = [PromptDetected(prompt_type='tezi_shell_hash', elapsed_s=0.1), BootDataReceived(line='__MES_TX_OK__', elapsed_s=0.2), BootDataReceived(line='attempt=1; media_found=0; while [ $attempt -le 10 ]; do emmc_base=""; for b in /sys/block/*boot0; do if [ -e "$b" ]; then b_name="${b##*/}"; emmc_base="${b_name%boot0}"; break; fi; done; for d in /sys/block/sd* /sys/block/mmcblk*; do if [ -d "$d" ]; then d_name="${d##*/}"; if [ -n "$emmc_base" ]; then case "$d_name" in "$emmc_base"*) continue;; esac; fi; if [ -f "$d/removable" ] && [ "$(cat $d/removable)" = "1" ]; then media_found=1; break; fi; fi; done; if [ "$media_found" = "1" ]; then break; fi; attempt=$((attempt+1)); sleep 1; done; if [ "$media_found" = "1" ]; then echo "__MES_ME""DIA_OK__"; else echo "__MES_MEDIA""_MISSING__"; fi', elapsed_s=0.3), BootDataReceived(line='__MES_MEDIA_OK__', elapsed_s=0.4), PromptDetected(prompt_type='post_install_login', elapsed_s=0.5)]
     with patch('pytest_mes_core.state_machine.UartEventStream') as mock_stream_cls:
         mock_stream = MagicMock()
@@ -249,8 +251,8 @@ def test_tezi_provision_silent_uart_reaches_shell_fallback_via_idle_tick(mock_is
     subscribe() queue never receives anything, with time.perf_counter
     accelerated 50x so the test doesn't have to sleep for real seconds.
     """
-    import time
     import queue as queue_module
+    import time
     mock_is_device.return_value = True
     payload_dir = tmp_path / 'tezi'
     payload_dir.mkdir()

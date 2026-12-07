@@ -1,9 +1,8 @@
 import structlog
-import logging
-import time
-from typing import Optional
+
+from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine
 from pytest_mes_core.transports import DutTransport
-from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine, DutState
+
 logger = structlog.get_logger('mes_core.protocols.swupdate')
 
 class SWUpdateValidator:
@@ -69,8 +68,8 @@ class SWUpdateValidator:
             RuntimeError: If the board reboots back into the original partition.
         """
         logger.info('[SWUpdate] Rebooting board to verify A/B partition flip...')
-        self.fsm.machine.mark_dirty()
-        self.fsm.machine.boot_to_os()
+        self.fsm.mark_dirty()
+        self.fsm.boot_to_os()
         new_rootfs = self.fsm.context.active_rootfs
         logger.info('board_recovered_new_active_partition_new_rootfs', new_rootfs=new_rootfs)
         if original_rootfs != 'UNKNOWN' and new_rootfs == original_rootfs:

@@ -72,29 +72,43 @@ class StationManager:
                     except Exception as e:
                         logger.warning("Serial debug port connection deferred or failed", error=str(e))
                 elif config.host_serial:
-                    first_serial = next(iter(config.host_serial.values()))
-                    if first_serial.enabled:
+                    first_serial = next((s for s in config.host_serial.values() if s.enabled), None)
+                    if first_serial:
                         serial = EphemeralSerialClient(first_serial)
                         try:
                             serial.connect()
                         except Exception as e:
                             logger.warning("Serial connection deferred or failed", error=str(e))
 
-                if "primary" in config.ssh_targets and config.ssh_targets["primary"].enabled:
-                    ssh = EphemeralSSHClient(config.ssh_targets["primary"])
-                    try:
-                        ssh.connect()
-                    except Exception:
-                        logger.warning("SSH target offline, will rely on serial fallback")
+                ssh_connected = False
+                ssh_cfg = config.ssh_targets.get("primary")
+                if ssh_cfg is None or not ssh_cfg.enabled:
+                    ssh_cfg = next((c for c in config.ssh_targets.values() if c.enabled), None)
+                if ssh_cfg and ssh_cfg.enabled:
+                    ssh = EphemeralSSHClient(ssh_cfg)
+                    if config.state_machine and config.state_machine.enabled:
+                        logger.info("Deferring SSH connect while state_machine owns boot transition")
+                    else:
+                        try:
+                            ssh.connect()
+                            ssh_connected = True
+                        except Exception:
+                            logger.warning("SSH target offline, will rely on serial fallback")
 
                 if ssh and serial:
                     transport = FailoverTransport(primary=ssh, fallback=serial)
+                    # Start in failover mode when SSH is offline at connect time.
+                    if not ssh_connected:
+                        transport.is_failed_over = True
+                    transport._start_recovery_thread()
                 elif ssh:
                     transport = ssh
                 elif serial:
                     transport = serial
-                else:
-                    return {"error": "No enabled serial or SSH transport configured in station environment"}
+
+            swd = self._init_swd(config)
+            if transport is None and swd is None:
+                return {"error": "No enabled serial, SSH, or SWD transport configured in station environment"}
 
             # Initialize PSU if configured
             psu = self._init_psu(config)
@@ -102,36 +116,45 @@ class StationManager:
             # Initialize FSM
             fsm = None
             if config.state_machine and config.state_machine.enabled:
+                if serial is None:
+                    self._cleanup_partial(psu=psu, transport=transport, ssh=ssh, serial=serial, swd=swd)
+                    return {"error": "State machine requires an enabled host_serial transport"}
                 from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine
 
+                boot_profiler_cfg = next(
+                    (bp for bp in config.boot_profilers.values() if bp.enabled), None
+                )
                 fsm = EmbeddedLinuxStateMachine(
                     psu=psu,
                     serial=serial,
                     ssh=ssh,
                     cfg=config.state_machine,
+                    boot_profiler_cfg=boot_profiler_cfg,
                 )
 
-            # Initialize SD-Mux & wire SdMuxRecoveryStrategy if recovery_gpio is configured
-            sd_mux = None
-            if config.usb_sd_mux:
-                mux_cfg = config.usb_sd_mux.get("factory_media") or next(iter(config.usb_sd_mux.values()), None)
-                if mux_cfg and mux_cfg.enabled:
+            # Initialize SD-Muxes & wire SdMuxRecoveryStrategy if recovery_gpio is configured
+            sd_muxes: Dict[str, Any] = {}
+            for mux_key, mux_cfg in config.usb_sd_mux.items():
+                if mux_cfg.enabled:
                     try:
-                        from pytest_mes_core.host_adapters.sd_mux import HostUsbSdMuxAdapter, SdMuxRecoveryStrategy
+                        from pytest_mes_core.host_adapters.sd_mux import HostUsbSdMuxAdapter
 
-                        sd_mux = HostUsbSdMuxAdapter(mux_cfg)
-                        if fsm is not None and mux_cfg.recovery_gpio is not None:
-                            fsm.recovery_strategy = SdMuxRecoveryStrategy(sd_mux, latch_time_s=5.0)
-                            logger.info("SdMuxRecoveryStrategy injected into FSM", gpio=mux_cfg.recovery_gpio)
+                        sd_muxes[mux_key] = HostUsbSdMuxAdapter(mux_cfg)
                     except Exception as e:
-                        logger.warning("Failed to initialize SD-Mux adapter", error=str(e))
+                        logger.warning("Failed to initialize SD-Mux adapter", key=mux_key, error=str(e))
+            sd_mux = sd_muxes.get("factory_media") or next(iter(sd_muxes.values()), None)
+            if fsm is not None and sd_mux is not None and sd_mux.cfg.recovery_gpio is not None:
+                try:
+                    from pytest_mes_core.host_adapters.sd_mux import SdMuxRecoveryStrategy
 
-            # Initialize Watchdog if serial is active
-            watchdog = None
-            if serial is not None:
-                from pytest_mes_core.transports.watchdog import UartKernelWatchdog
+                    fsm.recovery_strategy = SdMuxRecoveryStrategy(sd_mux, latch_time_s=5.0)
+                    logger.info("SdMuxRecoveryStrategy injected into FSM", gpio=sd_mux.cfg.recovery_gpio)
+                except Exception as e:
+                    logger.warning("Failed to wire SdMuxRecoveryStrategy", error=str(e))
 
-                watchdog = UartKernelWatchdog(serial)
+            # Reuse the serial client watchdog so we do not spawn a duplicate thread.
+            watchdog = getattr(serial, "watchdog", None) if serial is not None else None
+            if watchdog is not None:
                 try:
                     watchdog.start()
                 except Exception as e:
@@ -145,7 +168,9 @@ class StationManager:
                 "serial": serial,
                 "ssh": ssh,
                 "psu": psu,
+                "swd": swd,
                 "sd_mux": sd_mux,
+                "sd_muxes": sd_muxes,
                 "watchdog": watchdog,
             }
 
@@ -153,19 +178,73 @@ class StationManager:
             if fsm is not None:
                 state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
 
+            transport_type = type(transport).__name__ if transport is not None else type(swd).__name__
             logger.info("Station connected", station_id=station_id, state=state_name)
             return {
                 "station_id": station_id,
                 "state": state_name,
-                "transport_type": type(transport).__name__,
+                "transport_type": transport_type,
                 "has_fsm": fsm is not None,
                 "has_psu": psu is not None,
+                "has_swd": swd is not None,
                 "has_watchdog": watchdog is not None,
             }
 
         except Exception as e:
+            self._cleanup_partial(
+                psu=locals().get("psu"),
+                transport=locals().get("transport"),
+                ssh=locals().get("ssh"),
+                serial=locals().get("serial"),
+                swd=locals().get("swd"),
+            )
             logger.exception("Failed to connect station", station_id=station_id, error=str(e))
             return {"error": str(e)}
+
+    def _init_swd(self, config) -> Any:
+        """Initialize MCU SWD/JTAG transport from enabled target config."""
+        try:
+            for cfg in config.probe_rs_targets.values():
+                if cfg.enabled:
+                    from pytest_mes_core.transports.probe_rs_client import ProbeRsTransport
+
+                    return ProbeRsTransport(cfg)
+            for cfg in config.pyocd_targets.values():
+                if cfg.enabled:
+                    from pytest_mes_core.transports.pyocd_client import PyOcdTransport
+
+                    return PyOcdTransport(cfg)
+            for cfg in config.jtag_targets.values():
+                if cfg.enabled:
+                    from pytest_mes_core.provisioning.jtag import OpenOcdRpcProvisioner
+
+                    return OpenOcdRpcProvisioner(rpc_port=cfg.rpc_port)
+        except Exception as e:
+            logger.warning("SWD initialization failed", error=str(e))
+        return None
+
+    @staticmethod
+    def _cleanup_partial(
+        psu: Any = None,
+        transport: Any = None,
+        ssh: Any = None,
+        serial: Any = None,
+        swd: Any = None,
+    ) -> None:
+        if psu is not None:
+            for fn_name in ("disable_output", "close"):
+                fn = getattr(psu, fn_name, None)
+                if fn is not None:
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+        for client in (transport, ssh, serial, swd):
+            if client is not None and hasattr(client, "disconnect"):
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
 
     def _init_psu(self, config) -> Any:
         """Initialize power supply from config.psu_hardware."""
@@ -222,14 +301,37 @@ class StationManager:
             if station.get("psu"):
                 try:
                     station["psu"].disable_output()
-                    if hasattr(station["psu"], "close"):
+                except Exception:
+                    pass
+                if hasattr(station["psu"], "close"):
+                    try:
                         station["psu"].close()
+                    except Exception:
+                        pass
+
+            mux_seen: set[int] = set()
+            mux_list = list((station.get("sd_muxes") or {}).values())
+            if station.get("sd_mux") is not None:
+                mux_list.append(station["sd_mux"])
+            for mux in mux_list:
+                if mux is not None and id(mux) not in mux_seen:
+                    mux_seen.add(id(mux))
+                    try:
+                        mux._set_mux_state("dut")
+                    except Exception:
+                        pass
+
+            swd = station.get("swd")
+            if swd is not None and hasattr(swd, "disconnect"):
+                try:
+                    swd.disconnect()
                 except Exception:
                     pass
 
-            if station.get("sd_mux"):
+            transport = station.get("transport")
+            if transport and transport not in (station.get("ssh"), station.get("serial")):
                 try:
-                    station["sd_mux"]._set_mux_state("host")
+                    transport.disconnect()
                 except Exception:
                     pass
 
@@ -244,6 +346,14 @@ class StationManager:
             return {"success": True, "station_id": station_id}
         except Exception as e:
             return {"error": str(e)}
+
+    def disconnect_all(self) -> None:
+        """Safely power off and disconnect all active stations on server shutdown."""
+        for station_id in list(self._stations.keys()):
+            try:
+                self.disconnect(station_id)
+            except Exception:
+                pass
 
     def get_station(self, station_id: str) -> Dict[str, Any]:
         """Get station dictionary or raise ValueError if not connected."""
@@ -268,7 +378,7 @@ class StationManager:
                 {
                     "station_id": sid,
                     "state": state_name,
-                    "transport": type(s["transport"]).__name__,
+                    "transport": type(s["transport"]).__name__ if s.get("transport") else "NONE",
                     "has_psu": s.get("psu") is not None,
                 }
             )
@@ -285,10 +395,11 @@ class StationManager:
         status = {
             "station_id": station_id,
             "state": state_name,
-            "transport_type": type(s["transport"]).__name__,
+            "transport_type": type(s["transport"]).__name__ if s.get("transport") else "NONE",
             "serial_connected": s["serial"].is_connected if s.get("serial") else False,
             "ssh_connected": s["ssh"].is_connected if s.get("ssh") else False,
             "has_psu": s.get("psu") is not None,
+            "has_swd": s.get("swd") is not None,
         }
 
         psu = s.get("psu")

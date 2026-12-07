@@ -1,12 +1,11 @@
-import functools
-import structlog
-import time
 import socket
-import logging
-import tempfile
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Dict, Optional
+
+import structlog
+
 logger = structlog.get_logger('mes_core.telemetry.post_mortem')
 
 class JtagCrashDumper:
@@ -33,7 +32,12 @@ class JtagCrashDumper:
         """
         logger.debug('rpc_tx_cmd', cmd=cmd)
         with socket.create_connection(('127.0.0.1', self.rpc_port), timeout=timeout_s) as s:
-            s.recv(1024)
+            s.settimeout(0.5)
+            try:
+                s.recv(1024)
+            except socket.timeout:
+                pass
+            s.settimeout(timeout_s)
             s.sendall(f'{cmd}\n'.encode('utf-8'))
             output = ''
             while True:
@@ -42,12 +46,12 @@ class JtagCrashDumper:
                     if not chunk:
                         break
                     output += chunk
-                    if output.endswith('\n> ') or output.endswith('\r\n> '):
+                    if output.endswith('\n> ') or output.endswith('\r\n> ') or output == '> ':
                         break
                 except socket.timeout:
                     logger.critical('fatal_openocd_rpc_command_cmd_timed_out', cmd=cmd)
                     break
-            clean_output = output.rsplit('\n> ', 1)[0].strip()
+            clean_output = output.rsplit('\n> ', 1)[0].removesuffix('> ').strip()
             logger.debug('rpc_rx_val_val_1', val=clean_output[:200], val_1='...' if len(clean_output) > 200 else '')
             return clean_output
 

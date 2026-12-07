@@ -1,4 +1,3 @@
-import structlog
 """
 Telemetry & Reporting Plugin
 
@@ -6,13 +5,17 @@ This module is responsible for capturing the outcome of every test,
 formatting it into a standard JSONL schema, and handling fatal hardware
 crashes by executing automated forensic post-mortem dumps.
 """
-import pytest
+import html
 import time
-import logging
-from typing import Generator, Any, Optional
+from typing import Any, Generator, Optional
+
+import pytest
+import structlog
+
 from pytest_mes_core.config import StationEnvironment
-from pytest_mes_core.telemetry import TestRecord, TelemetryExporter
 from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine
+from pytest_mes_core.telemetry import TelemetryExporter, TestRecord
+
 logger = structlog.get_logger('mes_core.telemetry')
 
 def pytest_html_report_title(report: Any) -> None:
@@ -65,13 +68,15 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
         if record:
             html_parts = []
             if 'active_rootfs' in record.context:
-                html_parts.append(f"<span style='color: gray'>RootFS: {record.context['active_rootfs']}</span>")
+                safe_rootfs = html.escape(str(record.context['active_rootfs']))
+                html_parts.append(f"<span style='color: gray'>RootFS: {safe_rootfs}</span>")
             if 'boot_medium' in record.context:
-                html_parts.append(f"<span style='color: gray'>Boot: {record.context['boot_medium']}</span>")
+                safe_medium = html.escape(str(record.context['boot_medium']))
+                html_parts.append(f"<span style='color: gray'>Boot: {safe_medium}</span>")
 
             # Merge metrics from both sources:
-            #   record.metrics  — direct dict populated by any test (e.g. calib_* from test_08)
-            #   record.result.metrics — from ValidatorResult.absorb() (e.g. hardware validators)
+            #   record.metrics  - direct dict populated by any test
+            #   record.result.metrics - from ValidatorResult.absorb()
             # record.metrics takes precedence on key conflicts.
             merged_metrics: dict = {}
             if record.result and record.result.metrics:
@@ -86,13 +91,16 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
                 hw_metrics = {k: v for k, v in merged_metrics.items() if not k.startswith('calib_')}
                 calib_metrics = {k: v for k, v in merged_metrics.items() if k.startswith('calib_')}
                 if hw_metrics:
-                    html_parts.append('<br>'.join([f'<b>{k}:</b> {v}' for k, v in hw_metrics.items()]))
+                    html_parts.append('<br>'.join([
+                        f"<b>{html.escape(str(k))}:</b> {html.escape(str(v))}"
+                        for k, v in hw_metrics.items()
+                    ]))
                 if calib_metrics:
                     if hw_metrics:
                         html_parts.append("<hr style='margin: 4px 0; border: 0; border-top: 1px dashed #aaa;'>")
                     html_parts.append("<span style='color:#555;font-size:0.9em'><b>Calibration</b></span>")
                     html_parts.append('<br>'.join([
-                        f"<span style='color:#555'><b>{k[6:]}:</b> {v}</span>"  # strip 'calib_' prefix for display
+                        f"<span style='color:#555'><b>{html.escape(str(k[6:]))}:</b> {html.escape(str(v))}</span>"
                         for k, v in calib_metrics.items()
                     ]))
 
@@ -101,7 +109,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
     return rep
 
 @pytest.fixture(scope='function', autouse=True)
-def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, telemetry_sink: TelemetryExporter, dut_transport: Any, dut_state_machine: Optional[EmbeddedLinuxStateMachine], enforce_physical_state: Any) -> Generator[TestRecord, None, None]:
+def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, telemetry_sink: Optional[TelemetryExporter], dut_state_machine: Optional[EmbeddedLinuxStateMachine], enforce_physical_state: Any) -> Generator[TestRecord, None, None]:
     """
     The Zero-Leakage Telemetry Wrapper.
 
@@ -122,17 +130,10 @@ def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, tele
         logger.warning('=' * 60)
         logger.warning('executing_hardware_retry_attempt_execution_count', execution_count=execution_count)
         logger.warning('=' * 60)
+    if dut_state_machine:
+        record.context['active_rootfs'] = dut_state_machine.context.active_rootfs
+        record.context['boot_medium'] = dut_state_machine.context.active_boot_medium
     t0 = time.perf_counter()
-    is_async = request.node.get_closest_marker('anyio') is not None
-    
-    if dut_transport and getattr(dut_transport, 'is_connected', False):
-        if not is_async:
-            try:
-                dut_transport.safe_run('dmesg -c >/dev/null 2>&1', timeout_s=2.0, check_exit_code=False)
-            except Exception:
-                pass
-        else:
-            logger.debug('[Telemetry] Skipping sync dmesg flush; test is async.')
     try:
         yield record
     finally:
@@ -149,6 +150,7 @@ def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, tele
         if rep_setup and rep_setup.failed:
             record.passed = False
             record.outcome = 'failed'
+            request.config._mes_any_failed = True
             short_err = str(rep_setup.longrepr).splitlines()[-1] if rep_setup.longrepr else 'Unknown Setup Error'
             record.error_message = f'SETUP FAILURE: {short_err}'
         elif rep_setup and getattr(rep_setup, 'skipped', False):
@@ -163,6 +165,7 @@ def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, tele
             record.passed = bool(rep_call.passed)
             record.outcome = 'passed' if rep_call.passed else 'failed'
             if rep_call.failed:
+                request.config._mes_any_failed = True
                 full_trace = str(rep_call.longrepr)
                 short_err = full_trace.splitlines()[-1] if full_trace else 'Unknown Assertion Failure'
                 record.error_message = short_err
@@ -177,6 +180,11 @@ def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, tele
                     logger.critical('fatal_test_test_node_id_failed', test_node_id=test_node_id)
                     logger.critical('[Post-Mortem] Engaging automated hardware forensic dumper...')
                     logger.critical('=' * 60)
+                    dut_transport = None
+                    try:
+                        dut_transport = request.getfixturevalue('dut_transport')
+                    except BaseException:
+                        dut_transport = None
                     if dut_transport:
                         if not dut_transport.is_connected:
                             logger.warning('[Post-Mortem] Transport dead. Attempting recovery to scrape crash logs...')
@@ -187,11 +195,7 @@ def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, tele
                         dump_context = {}
                         if dut_transport.is_connected:
                             # Always use the sync path for post-mortem forensics.
-                            # Teardown runs *after* pytest-anyio has torn down the event loop,
-                            # so calling anyio.run() here would start a *second* loop and
-                            # crash with RuntimeError: "This event loop is already running".
-                            # safe_run() routes via SSH (primary) or UART (fallback) — either
-                            # transport supports the sync variant.
+                            # safe_run() routes via SSH (primary) or UART (fallback).
                             for cmd in commands_to_run:
                                 try:
                                     res = dut_transport.safe_run(cmd, timeout_s=5.0, check_exit_code=False)

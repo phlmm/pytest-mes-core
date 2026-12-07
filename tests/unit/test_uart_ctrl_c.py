@@ -1,7 +1,8 @@
-import pytest
 from unittest.mock import MagicMock, call
-from pytest_mes_core.transports.serial_client import EphemeralSerialClient
+
 from pytest_mes_core.config import HostSerialConfig
+from pytest_mes_core.transports.serial_client import EphemeralSerialClient
+
 
 def test_serial_safe_run_handles_ctrl_c_stale_buffers():
     """
@@ -31,7 +32,6 @@ def test_serial_safe_run_handles_ctrl_c_stale_buffers():
     mock_serial.is_open = True
     client.ser = mock_serial
     client._is_connected = True
-    import uuid
     mock_uuid = MagicMock()
     mock_uuid.hex = '12345678'
     import pytest_mes_core.transports.serial_client

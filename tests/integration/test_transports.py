@@ -1,7 +1,8 @@
 # tests/integration/test_transports.py
-from pytest_mes_core.transports.failover import FailoverTransport
 from pytest_mes_core.transports.base import CommandResult, TransportConnectionError
+from pytest_mes_core.transports.failover import FailoverTransport
 from tests.mocks.virtual_transport import MockTransport
+
 
 def test_matrix_catches_ssh_drop_and_routes_to_serial():
     """

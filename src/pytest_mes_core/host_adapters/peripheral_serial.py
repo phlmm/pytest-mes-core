@@ -1,7 +1,8 @@
-import structlog
 import time
-import logging
-from typing import Optional, Any
+from typing import Any, Optional
+
+import structlog
+
 try:
     import serial
     HAS_SERIAL = True
@@ -9,7 +10,13 @@ except ImportError:
     HAS_SERIAL = False
     serial = None
 from pytest_mes_core.config import HostSerialConfig
-from pytest_mes_core.host_adapters.base import BaseHostAdapter, HostAdapterError, HostResourceBusyError, HostHardwareDisconnectError
+from pytest_mes_core.host_adapters.base import (
+    BaseHostAdapter,
+    HostAdapterError,
+    HostHardwareDisconnectError,
+    HostResourceBusyError,
+)
+
 logger = structlog.get_logger('mes_core.host_adapters.peripheral_serial')
 
 class HostSerialError(HostAdapterError):
@@ -48,7 +55,7 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
         """
         if not HAS_SERIAL:
             raise HostAdapterError('pyserial library is not installed on the Host PC environment.')
-        if self.ser:
+        if self.ser and self.ser.is_open:
             return
         logger.info('binding_on_port_baudrate_bps', port=self.cfg.port, baudrate=self.cfg.baudrate)
         try:
@@ -59,8 +66,6 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
             self.ser.exclusive = True
 
             # Prevent PySerial from asserting DTR/RTS upon opening the port.
-            # This prevents the USB-RS232 dongle from constantly pulling the MCU's
-            # reset line low or triggering spurious SWRST (Software Resets).
             self.ser.dtr = False
             self.ser.rts = False
 
@@ -68,6 +73,12 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
             self.ser.reset_input_buffer()
             self.ser.reset_output_buffer()
         except serial.SerialException as e:
+            if self.ser is not None:
+                try:
+                    self.ser.close()
+                except Exception:
+                    pass
+                self.ser = None
             err_str = str(e).lower()
             if 'device or resource busy' in err_str or 'access is denied' in err_str:
                 from pytest_mes_core.host_adapters.diagnostics import ResourceDiagnostics
@@ -97,6 +108,11 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
                     pass
                 try:
                     self.ser.reset_input_buffer()
+                except Exception:
+                    pass
+                try:
+                    self.ser.rts = False
+                    self.ser.dtr = False
                 except Exception:
                     pass
                 self.ser.close()
@@ -134,16 +150,19 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
         Returns:
             bool: True if the payload was found, False otherwise.
         """
-        if not self.ser:
+        if not self.ser or not self.ser.is_open:
             return False
         t_end = time.perf_counter() + timeout_s
         buf = bytearray()
-        while time.perf_counter() < t_end:
-            if self.ser.in_waiting > 0:
-                buf.extend(self.ser.read(self.ser.in_waiting))
-                if payload in buf:
-                    return True
-            time.sleep(0.01)
+        try:
+            while time.perf_counter() < t_end:
+                if self.ser.in_waiting > 0:
+                    buf.extend(self.ser.read(self.ser.in_waiting))
+                    if payload in buf:
+                        return True
+                time.sleep(0.01)
+        except (serial.SerialException, OSError) as e:
+            raise HostHardwareDisconnectError(f'RS485 port disconnected during read: {e}') from e
         return False
 
 

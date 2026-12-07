@@ -1,7 +1,9 @@
 import json
 import socket
-from pytest_mes_core.telemetry.base import TestRecord, StationContext
+
+from pytest_mes_core.telemetry.base import StationContext, TestRecord
 from pytest_mes_core.telemetry.jsonl_exporter import JsonlTelemetryExporter
+
 
 def _make_context(**overrides):
     kwargs = dict(jig_id='JIG-1', operator_id='OP-1')

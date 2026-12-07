@@ -1,8 +1,11 @@
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
+
 from pytest_mes_core.config.instruments import HidScannerConfig
 from pytest_mes_core.host_adapters import hid_scanner as hid_scanner_mod
 from pytest_mes_core.host_adapters.hid_scanner import HeadlessBarcodeScanner, HidScannerTimeoutError
+
 
 def _make_cfg(**overrides):
     defaults = dict(scan_timeout_s=5)

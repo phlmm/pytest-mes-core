@@ -1,4 +1,3 @@
-from __future__ import annotations
 """
 pytest_mes_core.instruments.sntp_server
 ========================================
@@ -33,19 +32,17 @@ Usage::
     is dispatched.
 """
 
+from __future__ import annotations
 
 import select
 import socket
 import struct
 import threading
 import time
-
-import structlog
 from collections.abc import Callable
 from typing import Optional
-from functools import partial
-import anyio
 
+import structlog
 
 logger = structlog.get_logger("mes_core.instruments.sntp_server")
 
@@ -72,8 +69,8 @@ def build_ntp_response(request: bytes) -> bytearray:
         resp[24:32] = request[40:48]
 
     ntp_now = int(time.time()) + NTP_EPOCH_OFFSET
-    struct.pack_into(">I", resp, 32, ntp_now)      # receive timestamp
-    struct.pack_into(">I", resp, 40, ntp_now + 1)  # transmit timestamp
+    struct.pack_into(">I", resp, 32, ntp_now & 0xFFFFFFFF)         # receive timestamp
+    struct.pack_into(">I", resp, 40, (ntp_now + 1) & 0xFFFFFFFF)   # transmit timestamp
 
     return resp
 
@@ -110,21 +107,25 @@ class SntpServer:
         self.pattern_found_event = threading.Event()
 
     def __enter__(self) -> "SntpServer":
-        self._ntp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._ntp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._ntp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        self._ntp_sock.bind(("", self.ntp_port))
-        self._ntp_sock.setblocking(False)
-        logger.debug("sntp_server_ntp_bound", port=self.ntp_port)
+        try:
+            self._ntp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self._ntp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self._ntp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            self._ntp_sock.bind(("", self.ntp_port))
+            self._ntp_sock.setblocking(False)
+            logger.debug("sntp_server_ntp_bound", port=self.ntp_port)
 
-        if self.log_port > 0:
-            self._log_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self._log_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self._log_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-            self._log_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            self._log_sock.bind(("", self.log_port))
-            self._log_sock.setblocking(False)
-            logger.debug("sntp_server_log_bound", port=self.log_port)
+            if self.log_port > 0:
+                self._log_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self._log_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                self._log_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                self._log_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                self._log_sock.bind(("", self.log_port))
+                self._log_sock.setblocking(False)
+                logger.debug("sntp_server_log_bound", port=self.log_port)
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
 
         return self
 
@@ -163,6 +164,9 @@ class SntpServer:
 
         mod_fn = modify_response_fn or self.modify_response_fn
         wait_pat = wait_for_pattern or self.wait_for_pattern
+        if wait_pat is not None and self._log_sock is None:
+            raise ValueError("wait_for_pattern requires log_port > 0")
+        self.pattern_found_event.clear()
 
         while time.monotonic() < deadline:
             remaining = max(0.0, deadline - time.monotonic())

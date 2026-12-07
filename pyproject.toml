@@ -48,15 +48,15 @@ linux-hardware = [
 ]
 # Install on Lab PCs via: pip install pytest-mes-core[instruments]
 instruments = [
-    "pyvisa>=1.14.0",
-    "pyvisa-py>=0.7.1",
     "usbsdmux>=24.1",
     "pyocd>=0.36.0",               # Added for Bare-Metal STM32 SWD/JTAG testing
 ]
 # Testing and development
 dev = [
     "pytest-mock>=3.10",
-    "pyvisa-sim>=0.5"
+    "pyvisa-sim>=0.5",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
 ]
 # Documentation
 docs = [
@@ -102,6 +102,8 @@ packages = ["src/pytest_mes_core"]
 [tool.ruff]
 line-length = 120
 target-version = "py311"
+
+[tool.ruff.lint]
 select = ["E", "F", "I", "W"] # Flake8, Pyflakes, Isort, Warnings
 ignore = ["E501"] # Allow long strings (handled by line-length mostly)
 

@@ -1,7 +1,8 @@
 import enum
-import structlog
-from typing import Optional, Any
 import time
+from typing import Any, Optional
+
+import structlog
 from transitions import Machine
 
 logger = structlog.get_logger('mes_core.mcu_fsm')
@@ -106,16 +107,16 @@ class BareMetalStateMachine:
             dest=McuState.RUNNING.value,
         )
 
-        # --- FAILED_OTA recovery (BUG: previously terminal state with no exit) ---
+        # --- FAILED_OTA recovery ---
         self.machine.add_transition(
             trigger='recover_ota',
             source=McuState.FAILED_OTA.value,
-            dest=McuState.POWER_OFF.value,
-            before='_hw_power_off',
+            dest=McuState.ENERGIZED.value,
+            before='_hw_power_cycle',
         )
 
     def _record_timestamp(self, event: Any) -> None:
-        from pytest_mes_core.events import bus, StateChanged
+        from pytest_mes_core.events import StateChanged, bus
         ev = StateChanged(
             fsm_name=self.__class__.__name__,
             old_state=event.transition.source,
@@ -128,9 +129,16 @@ class BareMetalStateMachine:
     # --- Hardware Execution Callbacks ---
 
     def _hw_energize(self, event: Any) -> None:
-        """Applies physical voltage to the MCU."""
+        """Applies physical voltage and current limit to the MCU."""
         logger.info("[MCU] Energizing VCC...")
         if self.psu:
+            if hasattr(self.psu, 'default_voltage') and hasattr(self.psu, 'set_voltage'):
+                self.psu.set_voltage(self.psu.default_voltage)
+            if hasattr(self.psu, 'default_current'):
+                if hasattr(self.psu, 'set_current_limit'):
+                    self.psu.set_current_limit(self.psu.default_current)
+                elif hasattr(self.psu, 'set_current'):
+                    self.psu.set_current(self.psu.default_current)
             self.psu.enable_output()
 
     def _hw_power_off(self, event: Any) -> None:
@@ -138,6 +146,12 @@ class BareMetalStateMachine:
         logger.info("[MCU] Severing VCC...")
         if self.psu:
             self.psu.disable_output()
+
+    def _hw_power_cycle(self, event: Any) -> None:
+        """Power-cycles the MCU back to ENERGIZED state."""
+        self._hw_power_off(event)
+        time.sleep(0.5)
+        self._hw_energize(event)
 
     def _hw_halt_core(self, event: Any) -> None:
         """Issues SWD HALT command to pause the program counter."""
@@ -158,7 +172,7 @@ class BareMetalStateMachine:
         time, this actually writes that magic value to the given address via
         the SWD transport's ``write_memory()`` before resetting, so the MCU
         Bootloader can detect it on the next reset. If they are not
-        configured, no flag is written here — it is the caller's
+        configured, no flag is written here -- it is the caller's
         responsibility to have set it via some other means (e.g. firmware
         pre-arming its own flag) before triggering this transition.
         """

@@ -7,8 +7,10 @@ the len() call), but self._lines_read never advanced past 0.
 """
 import time
 from unittest.mock import MagicMock
+
 from pytest_mes_core.transports.chunking import HostSideBuffer
 from pytest_mes_core.utils.uart_parser import UartStreamParser
+
 
 class _FakeFallback:
 

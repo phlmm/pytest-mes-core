@@ -1,7 +1,10 @@
 import base64
 import json
+
 import pytest
+
 from pytest_mes_core.utils.device_crypto import DeviceCrypto, DeviceCryptoError
+
 KEY = bytes.fromhex('A1B2C3D4E5F67890123456789012ABCD')
 FALLBACK_KEY = bytes.fromhex('000102030405060708090A0B0C0D0E0F')
 

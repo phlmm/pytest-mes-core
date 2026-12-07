@@ -1,9 +1,10 @@
-import anyio
-import functools
-import pytest
 import struct
 from unittest.mock import MagicMock
-from pytest_mes_core.protocols.rpc.mcu import McuRpcMessage, CobsFramer, McuRpcClient
+
+import pytest
+
+from pytest_mes_core.protocols.rpc.mcu import CobsFramer, McuRpcClient, McuRpcMessage
+
 
 class DummyMcuRequest(McuRpcMessage):
     METHOD_ID = 16

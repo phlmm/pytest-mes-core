@@ -1,7 +1,10 @@
-import pytest
 from unittest.mock import MagicMock, call
+
+import pytest
+
 from pytest_mes_core.protocols.can_bus import CanTopologyValidator
 from pytest_mes_core.transports.base import CommandResult
+
 
 @pytest.fixture
 def mock_dut():
@@ -71,8 +74,10 @@ def test_fire_and_reap_host_to_dut(mock_dut, host_adapters):
     res = validator._fire_and_reap('host:pcan0', ['dut:can1'], 123, b'\x01\x02\x03\x04', 1.0)
     assert res is True
     host_adapters['pcan0'].send.assert_called_once_with(123, b'\x01\x02\x03\x04')
-    mock_dut.safe_run.assert_any_call('killall -9 candump')
-    mock_dut.safe_run.assert_any_call('rm -f /tmp/can_rx_can1.log')
+    mock_dut.safe_run.assert_any_call(
+        'if [ -f /tmp/can_rx_can1.pid ]; then kill -9 $(cat /tmp/can_rx_can1.pid) 2>/dev/null || true; fi'
+    )
+    mock_dut.safe_run.assert_any_call('rm -f /tmp/can_rx_can1.log /tmp/can_rx_can1.pid')
 
 def test_validate_topology(mock_dut, host_adapters):
     validator = CanTopologyValidator(dut=mock_dut, host_adapters=host_adapters)

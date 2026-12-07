@@ -51,9 +51,9 @@ from pytest_mes_core.mcp.server import (
 )
 from pytest_mes_core.mcp.station_manager import StationManager
 from pytest_mes_core.transports.base import CommandResult
-from tests.mocks.virtual_transport import MockTransport
+from pytest_mes_core.transports.mock import MockTransport
 
-# ── Fixtures ─────────────────────────────────────────────────────
+# -- Fixtures ----------------------------------------------------
 
 @pytest.fixture(autouse=True)
 def clean_manager():
@@ -79,7 +79,7 @@ enabled = false
     return p
 
 
-# ── StationManager Tests ─────────────────────────────────────────
+# -- StationManager Tests ----------------------------------------
 
 def test_station_manager_empty():
     mgr = StationManager()
@@ -134,7 +134,7 @@ def test_station_manager_discover():
     assert isinstance(disc["recovery_devices"], list)
 
 
-# ── MCP Server Tool Tests ────────────────────────────────────────
+# -- MCP Server Tool Tests ---------------------------------------
 
 def test_server_station_lifecycle_tools(minimal_toml_path: Path):
     # Connect
@@ -167,7 +167,7 @@ def test_server_board_run_commands():
     mock_t = MockTransport()
     mock_t.register_mock_response("echo hello", "hello")
     mock_t.register_mock_response("cat /etc/version", "1.0.0")
-    mock_t.register_mock_response("cat << 'MES_EOF'", "")
+    mock_t.register_mock_response("base64 -d > /tmp/test.txt", "")
     mock_t.register_mock_response("test -e /etc/hosts", "")
     manager._stations["st_cmd"] = {
         "config": MagicMock(),
@@ -296,6 +296,12 @@ def test_server_psu_tools():
 
 def test_server_i2c_tools():
     mock_t = MockTransport()
+    mock_t.register_mock_response(
+        "i2cdetect -y 1",
+        "     0  1  2  3  4\n00:          -- --\n40: -- -- 42 -- --\n",
+    )
+    mock_t.register_mock_response("i2cget -y 1 0x42 0x00", "0x55")
+    mock_t.register_mock_response("i2cset -y 1 0x42 0x00 0xFF", "")
     manager._stations["st_i2c"] = {
         "config": MagicMock(),
         "transport": mock_t,
@@ -319,7 +325,7 @@ def test_server_i2c_tools():
 def test_server_sysfs_and_kernel_tools():
     mock_t = MockTransport()
     mock_t.register_mock_response("echo '1' > /sys/class/leds/status/brightness", "")
-    mock_t.register_mock_response("zcat /proc/config.gz | grep -w 'CONFIG_CAN'", "CONFIG_CAN=y")
+    mock_t.register_mock_response("zcat /proc/config.gz | grep -w -- CONFIG_CAN", "CONFIG_CAN=y")
     manager._stations["st_kern"] = {
         "config": MagicMock(),
         "transport": mock_t,
@@ -448,3 +454,139 @@ def test_server_sd_mux_and_flash_tezi(monkeypatch):
     flash_res = flash_tezi("st_flash", image_path="/fake/tezi")
     assert flash_res["success"] is True
     mock_prov_instance.provision.assert_called_once()
+
+
+def test_dps150_parse_resync_and_disconnect_all():
+    from pytest_mes_core.instruments.fnirsi_dps150 import (
+        CMD_READ,
+        DPS150,
+        HEADER_RX,
+        REG_OUTPUT_STATE,
+        build_packet,
+        parse_responses,
+    )
+
+    valid_pkt = build_packet(HEADER_RX, CMD_READ, REG_OUTPUT_STATE, b"\x01")
+    # Prepend truncated mid-packet bytes (including a false 0xF0 byte with bad checksum)
+    garbled = b"\xaa\xbb\xf0\xa1\xff\x01\x00\x99" + valid_pkt
+    parsed = parse_responses(garbled)
+    assert parsed == [valid_pkt]
+
+    psu = DPS150("/dev/null")
+    psu._write_byte = MagicMock()
+    psu.output_on()
+    assert psu._write_byte.call_count == 2
+    psu.read_state = MagicMock(return_value=None)
+    with pytest.raises(IOError):
+        psu.measure_current()
+
+    mock_psu = MagicMock()
+    mock_failover = MagicMock()
+    manager._stations.clear()
+    manager._stations["st_teardown"] = {
+        "config": MagicMock(),
+        "psu": mock_psu,
+        "transport": mock_failover,
+        "ssh": MagicMock(),
+        "serial": MagicMock(),
+    }
+    manager.disconnect_all()
+    mock_psu.disable_output.assert_called_once()
+    mock_failover.disconnect.assert_called_once()
+    assert "st_teardown" not in manager._stations
+
+
+def test_station_manager_offline_ssh_starts_in_failover_and_reuses_watchdog(
+    minimal_toml_path: Path, monkeypatch
+):
+    from unittest.mock import patch
+
+    cfg_text = minimal_toml_path.read_text() + """
+[host_serial.debug_port]
+port = "/dev/null"
+baudrate = 115200
+
+[ssh_targets.primary]
+ip_address = "192.0.2.10"
+user = "root"
+"""
+    minimal_toml_path.write_text(cfg_text)
+
+    mock_watchdog = MagicMock()
+    mock_serial = MagicMock()
+    mock_serial.watchdog = mock_watchdog
+    mock_serial.is_connected = True
+    mock_serial.safe_run.return_value = CommandResult(
+        command="uname -a", stdout="Linux", stderr="", exited=0, ok=True, duration_s=0.05
+    )
+
+    mock_ssh = MagicMock()
+    mock_ssh.is_connected = False
+    mock_ssh.connect.side_effect = ConnectionError("SSH offline")
+
+    mgr = StationManager()
+    with (
+        patch("pytest_mes_core.transports.serial_client.EphemeralSerialClient", return_value=mock_serial),
+        patch("pytest_mes_core.transports.ssh.EphemeralSSHClient", return_value=mock_ssh),
+        patch("pytest_mes_core.transports.failover.FailoverTransport._start_recovery_thread"),
+    ):
+        res = mgr.connect("st_offline", minimal_toml_path)
+    try:
+        assert "error" not in res
+        st = mgr.get_station("st_offline")
+        assert st["transport"].is_failed_over is True
+        assert st["watchdog"] is mock_watchdog
+        manager._stations["st_offline"] = st
+        out = board_run("st_offline", "uname -a")
+        assert out["ok"] is True
+        assert out["stdout"] == "Linux"
+    finally:
+        manager._stations.pop("st_offline", None)
+
+
+def test_server_board_expect_timeout_and_string_output():
+    from pytest_mes_core.transports.base import TransportTimeoutError
+
+    mock_serial = MagicMock()
+    mock_serial.expect.return_value = "login: "
+    manager._stations["st_exp"] = {"config": MagicMock(), "serial": mock_serial, "transport": mock_serial}
+    res_ok = board_expect("st_exp", "login:", timeout=1.0)
+    assert res_ok["matched"] is True
+    assert res_ok["output"] == "login: "
+
+    mock_serial.expect.side_effect = TransportTimeoutError("timed out")
+    res_to = board_expect("st_exp", "login:", timeout=0.1)
+    assert res_to["matched"] is False
+    assert "timed out" in res_to["error"]
+
+
+def test_tezi_provisioner_mutes_and_unmutes_watchdog(tmp_path: Path, monkeypatch):
+    from pytest_mes_core.provisioning.tezi_uuu import UuuTeziProvisioner
+    from pytest_mes_core.utils.process import LiveProcess
+
+    tezi_dir = tmp_path / "tezi"
+    tezi_dir.mkdir()
+    (tezi_dir / "uuu.auto").write_text("uuu_version 1.4.149\n")
+
+    calls = []
+    mock_wd = MagicMock()
+    mock_wd._muted = False
+    mock_wd.mute.side_effect = lambda: calls.append("mute")
+    mock_wd.unmute.side_effect = lambda: calls.append("unmute")
+    mock_serial = MagicMock()
+    mock_serial.watchdog = mock_wd
+    mock_serial.is_connected = True
+
+    prov = UuuTeziProvisioner(wait_for_recovery_s=1)
+    monkeypatch.setattr(prov, "_is_device_in_recovery", lambda: True)
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: MagicMock(stdout="", returncode=0))
+
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.stdout = "Success 1 Failure 0\n"
+    fake_proc.duration_s = 0.1
+    monkeypatch.setattr(LiveProcess, "execute", lambda self: fake_proc)
+    monkeypatch.setattr("pytest_mes_core.state_machine.UartEventStream.open", lambda *a, **kw: iter([]))
+
+    prov.provision(image_path=tezi_dir, serial_client=mock_serial)
+    assert calls == ["mute", "unmute"]

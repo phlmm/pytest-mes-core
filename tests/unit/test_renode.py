@@ -1,8 +1,10 @@
 import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock, patch
+
 import pytest
+
 from pytest_mes_core.host_adapters.renode import RenodeRunner, RenodeRunnerError
+
 
 def test_start_redirects_output_to_log_file_not_pipe(tmp_path):
     script = tmp_path / 'sim.resc'

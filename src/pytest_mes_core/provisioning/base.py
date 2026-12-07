@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from pathlib import Path
-import logging
+
 
 class ProvisioningError(Exception):
     """Root exception for firmware flashing failures."""

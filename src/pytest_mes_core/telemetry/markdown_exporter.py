@@ -1,10 +1,12 @@
-import structlog
 import json
-import logging
-from pathlib import Path
 from datetime import datetime
-from typing import Optional
-from pytest_mes_core.telemetry.base import StationContext, TestRecord
+from pathlib import Path
+from typing import Optional, Union
+
+import structlog
+
+from pytest_mes_core.telemetry.base import StationContext, TestRecord, sanitize_filename_component
+
 logger = structlog.get_logger('mes_core.telemetry.markdown')
 
 class DeveloperMarkdownExporter:
@@ -18,6 +20,7 @@ class DeveloperMarkdownExporter:
         self.filepath: Optional[Path] = None
         self.total_duration = 0.0
         self._context: Optional[StationContext] = None
+        self._any_failed = False
 
     @property
     def context(self) -> Optional[StationContext]:
@@ -30,11 +33,14 @@ class DeveloperMarkdownExporter:
             context: The station metadata context for this session.
         """
         self._context = context
+        self._any_failed = False
         date_str = datetime.now().strftime('%Y-%m-%d')
         time_str = datetime.now().strftime('%H-%M-%S')
         report_dir = self.base_log_dir / 'bringup_reports' / date_str
         report_dir.mkdir(parents=True, exist_ok=True)
-        self.filepath = report_dir / f'Bringup_{time_str}_SN-{context.dut_serial}_{context.run_id}.md'
+        safe_serial = sanitize_filename_component(context.dut_serial)
+        safe_run_id = sanitize_filename_component(context.run_id)
+        self.filepath = report_dir / f'Bringup_{time_str}_SN-{safe_serial}_{safe_run_id}.md'
         hw_sn = context.dut_manifest.get('HW_SN_CARRIER', '') if context.dut_manifest else ''
         hw_sn_line = f'  \n**PCB HW SN:** `{hw_sn}`' if hw_sn else ''
         header = f'# MES Bring-up Report\n**Run ID:** `{context.run_id}`  \n**Jig ID:** `{context.jig_id}` | **Operator:** `{context.operator_id}`  \n**DUT Serial:** `{context.dut_serial}` | **FW Version:** `{context.firmware_version}`{hw_sn_line}\n\n---\n\n'
@@ -51,7 +57,9 @@ class DeveloperMarkdownExporter:
         if not self.filepath:
             return
         self.total_duration += record.duration_s
-        status_icon = '✅ PASS' if record.passed else ('⏭️ SKIP' if record.outcome == 'skipped' else '❌ FAIL')
+        if record.outcome == 'failed' or (not record.passed and record.outcome != 'skipped'):
+            self._any_failed = True
+        status_icon = '[PASS]' if record.passed else ('[SKIP]' if record.outcome == 'skipped' else '[FAIL]')
         retry_tag = f' *(Retry {record.iteration})*' if record.context.get('is_retry') else ''
         md = f'## {status_icon}: `{record.test_name}`{retry_tag}\n'
         md += f'- **Duration:** {record.duration_s}s\n'
@@ -85,7 +93,7 @@ class DeveloperMarkdownExporter:
             f.write(md)
 
 
-    def end_session(self, session_passed: bool) -> None:
+    def end_session(self, session_passed: Union[bool, StationContext] = True) -> None:
         """Finalizes the session and renames the file with the final status.
 
         Args:
@@ -93,7 +101,12 @@ class DeveloperMarkdownExporter:
         """
         if not self.filepath:
             return
-        footer = f"## Session Complete\n- **Final Status:** {('✅ SUCCESS' if session_passed else '❌ FAILED')}\n- **Total Test Execution Time:** {round(self.total_duration, 2)}s\n\n"
+        passed_flag = (not self._any_failed) if isinstance(session_passed, StationContext) else bool(session_passed)
+        footer = (
+            f"## Session Complete\n"
+            f"- **Final Status:** {('[PASS] SUCCESS' if passed_flag else '[FAIL] FAILED')}\n"
+            f"- **Total Test Execution Time:** {round(self.total_duration, 2)}s\n\n"
+        )
         if self._context and self._context.dut_manifest:
             footer += '## Hardware Manifest (Station BOM)\n'
             footer += '| Component | Identifier |\n|---|---|\n'
@@ -128,12 +141,12 @@ class DeveloperMarkdownExporter:
         with open(self.filepath, 'a', encoding='utf-8') as f:
             f.write(footer)
         try:
-            status = 'PASS' if session_passed else 'FAIL'
+            status = 'PASS' if passed_flag else 'FAIL'
             time_str = datetime.now().strftime('%H-%M-%S')
-            run_id = self._context.run_id if self._context else 'UNKNOWN_RUN'
-            safe_operator = self._context.operator_id.replace('/', '_') if self._context else 'UNKNOWN'
-            serial = self._context.dut_serial if self._context else 'PENDING'
-            hw_sn = self._context.dut_manifest.get('HW_SN_CARRIER', '') if (self._context and self._context.dut_manifest) else ''
+            run_id = sanitize_filename_component(self._context.run_id) if self._context else 'UNKNOWN_RUN'
+            safe_operator = sanitize_filename_component(self._context.operator_id) if self._context else 'UNKNOWN'
+            serial = sanitize_filename_component(self._context.dut_serial) if self._context else 'PENDING'
+            hw_sn = sanitize_filename_component(self._context.dut_manifest.get('HW_SN_CARRIER', '')) if (self._context and self._context.dut_manifest and self._context.dut_manifest.get('HW_SN_CARRIER')) else ''
             hw_sn_part = f'_HW-{hw_sn}' if hw_sn else ''
             final_name = f'{status}_{time_str}_{safe_operator}_SN-{serial}{hw_sn_part}_{run_id}.md'
             final_path = self.filepath.parent / final_name

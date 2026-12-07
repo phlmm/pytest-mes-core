@@ -1,5 +1,3 @@
-from __future__ import annotations
-import functools
 """
 pytest_mes_core.instruments.mqtt_bearer_ctrl
 ============================================
@@ -16,24 +14,21 @@ Usage in tests::
 
     def test_eth_bearer(mqtt_transport, mqtt_bearer_ctrl):
         mqtt_bearer_ctrl.force("eth")
-        event = mqtt_transport.wait_for_event, "DEVICE_INFO", timeout_s=30
+        event = mqtt_transport.wait_for_event("DEVICE_INFO", timeout_s=30)
         assert event["telemetry"]["bearer"] == 1
 """
 
+from __future__ import annotations
 
 import re
-import time
-from functools import partial
-from typing import Optional
 
 import structlog
 
 from pytest_mes_core.transports.serial_client import EphemeralSerialClient
-from pytest_mes_core.transports.base import TransportTimeoutError
 
 logger = structlog.get_logger("mes_core.instruments.mqtt_bearer_ctrl")
 
-# Map human names → firmware bearer IDs (MqttBearer_t)
+# Map human names -> firmware bearer IDs (MqttBearer_t)
 BEARER_IDS: dict[str, int] = {
     "auto": 0,
     "eth":  1,
@@ -43,19 +38,15 @@ BEARER_IDS: dict[str, int] = {
 BEARER_NAMES: dict[int, str] = {v: k for k, v in BEARER_IDS.items()}
 
 # Patterns emitted by the firmware after each command
-_FORCE_ACK_PATTERN  = r"bearer_forced:"
-_QUERY_ACK_PATTERN  = r"active_bearer:\s*\w+"
-_ETH_DOWN_PATTERN   = r"ETH_LINK_DOWN"
-_ETH_UP_PATTERN     = r"ETH_LINK_UP"
+_FORCE_ACK_PATTERN  = "bearer_forced:"
+_QUERY_ACK_PATTERN  = "forced:"
+_ETH_DOWN_PATTERN   = "ETH_LINK_DOWN"
+_ETH_UP_PATTERN     = "ETH_LINK_UP"
 
 
 class MqttBearerController:
     """
     Controls the active MQTT bearer on the DUT via UART debug commands.
-
-    All public methods have both synchronous and ``async_*`` variants.
-    The async variants run the blocking UART I/O in a thread via anyio so
-    they are safe to ``await`` inside pytest-anyio test coroutines.
 
     Parameters
     ----------
@@ -122,8 +113,13 @@ class MqttBearerController:
         TransportTimeoutError
             If the firmware does not respond within *timeout_s*.
         """
+        self._uart.flush_buffers()
         self._uart.write_line("MQTT_BEARER_QUERY")
         raw = self._uart.expect(_QUERY_ACK_PATTERN, timeout_s=timeout_s)
+        try:
+            raw += self._uart.expect("\n", timeout_s=0.2)
+        except Exception:
+            pass
         active  = re.search(r"active_bearer:\s*(\w+)", raw)
         forced  = re.search(r"forced:\s*(\w+)", raw)
         active_name  = active.group(1)  if active  else "unknown"

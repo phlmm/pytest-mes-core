@@ -1,7 +1,8 @@
-import pytest
 from unittest.mock import MagicMock, patch
+
 from pytest_mes_core.protocols.block_storage import BlockDeviceValidator
-from pytest_mes_core.transports import CommandResult, TransportTimeoutError
+from pytest_mes_core.transports import CommandResult
+
 
 def test_measure_throughput_success():
     mock_dut = MagicMock()

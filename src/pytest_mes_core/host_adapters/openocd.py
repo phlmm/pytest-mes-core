@@ -1,9 +1,11 @@
-import structlog
-import logging
-from typing import Optional, Any
 from pathlib import Path
-from pytest_mes_core.host_adapters import BaseHostAdapter, HostAdapterError
+from typing import Any, Optional
+
+import structlog
+
+from pytest_mes_core.host_adapters.base import BaseHostAdapter, HostAdapterError
 from pytest_mes_core.utils import DaemonProcess, DaemonStartupError
+
 logger = structlog.get_logger('mes_core.host_adapters.openocd')
 
 class HostOpenOcdError(HostAdapterError):
@@ -38,8 +40,11 @@ class OpenOcdDaemonAdapter(BaseHostAdapter):
             err_msg = f'Failed to bind JTAG probe. Is it plugged in? Error: {e}'
             logger.critical('fatal_err_msg', err_msg=err_msg)
             if self._daemon:
-                log_path = self._daemon.export_log(Path('/tmp/mes_artifacts'))
-                logger.error('openocd_crash_trace_saved_to_log_path', log_path=log_path)
+                try:
+                    log_path = self._daemon.export_log(Path('/tmp/mes_artifacts'))
+                    logger.error('openocd_crash_trace_saved_to_log_path', log_path=log_path)
+                except OSError as export_err:
+                    logger.debug('openocd_export_log_failed', error=str(export_err))
             raise HostOpenOcdError(err_msg)
         except FileNotFoundError:
             raise HostAdapterError('OpenOCD is not installed on the Host PC.')

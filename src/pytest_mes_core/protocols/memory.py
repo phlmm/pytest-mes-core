@@ -1,9 +1,10 @@
-import anyio
+from typing import Any, Dict
+
 import structlog
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 from pytest_mes_core.protocols import ValidatorResult
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.memory')
 
 class NativeMemoryValidator:
@@ -66,7 +67,7 @@ class NativeMemoryValidator:
                 error_count = len(error_out)
                 logger.critical('=' * 60)
                 logger.critical('fatal_error_count_byte_mismatches_detected_on_device_path', error_count=error_count, device_path=device_path)
-                logger.critical(f'[Memory] First few errors:\n' + '\n'.join(error_out[:5]))
+                logger.critical('[Memory] First few errors:\n' + '\n'.join(error_out[:5]))
                 logger.critical('=' * 60)
                 return ValidatorResult(passed=False, error_msg=f'{error_count} byte mismatches detected.', context=context_data)
             logger.info('success_all_total_size_bytes_bytes_matched_perfectly_on_device_path', total_size_bytes=total_size_bytes, device_path=device_path)
@@ -116,7 +117,7 @@ class RamValidator:
             loops: The number of test loops to run.
 
         Returns:
-            ValidatorResult: Pass/fail outcome based on memtester success and zero 
+            ValidatorResult: Pass/fail outcome based on memtester success and zero
                 uncorrectable EDAC errors.
         """
         logger.info('initiating_physical_memory_stress_test_size_mb_mb_for_loops_loops', size_mb=size_mb, loops=loops)

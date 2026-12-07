@@ -1,7 +1,7 @@
 import structlog
-from typing import Optional
-from pytest_mes_core.transports.mcu_base import McuTransport
+
 from pytest_mes_core.config.instruments import PyOcdTargetConfig
+from pytest_mes_core.transports.mcu_base import McuTransport
 
 logger = structlog.get_logger('mes_core.transports.pyocd')
 
@@ -31,12 +31,14 @@ class PyOcdTransport(McuTransport):
             options = {}
             if self.cfg.pack:
                 options["pack"] = self.cfg.pack
-            
+
             self._session = ConnectHelper.session_with_chosen_probe(
-                target_override=self.target, 
+                target_override=self.target,
                 frequency=self.frequency,
                 options=options
             )
+            if self._session is None:
+                raise RuntimeError(f"No debug probe found for target {self.target}")
             self._session.open()
             self._board = self._session.board
             self._core = self._board.target
@@ -44,16 +46,27 @@ class PyOcdTransport(McuTransport):
         except ImportError:
             raise RuntimeError("pyocd is not installed! Run `pip install pyocd` to use SWD transports.")
         except Exception as e:
+            if self._session is not None:
+                try:
+                    self._session.close()
+                except Exception:
+                    pass
+                self._session = None
+                self._board = None
+                self._core = None
             logger.error("Failed to connect via pyOCD", error=str(e))
             raise RuntimeError(f"SWD Connection Failed: {e}")
 
     def disconnect(self) -> None:
-        if self.is_connected:
+        if self._session is not None:
             logger.debug("Tearing down SWD debug session...")
-            self._session.close()
-            self._session = None
-            self._board = None
-            self._core = None
+            try:
+                if self._session.is_open:
+                    self._session.close()
+            finally:
+                self._session = None
+                self._board = None
+                self._core = None
 
     def halt(self) -> None:
         if self._core:

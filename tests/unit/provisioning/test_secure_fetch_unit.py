@@ -1,7 +1,9 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
-import os
-from unittest.mock import patch, MagicMock
-from pytest_mes_core.provisioning.secure_fetch import SecureAssetFetcher, ImageVerificationError
+
+from pytest_mes_core.provisioning.secure_fetch import ImageVerificationError, SecureAssetFetcher
+
 
 def test_secure_fetch_idempotency_cache_hit(tmp_path):
     firmware_path = tmp_path / 'firmware.bin'

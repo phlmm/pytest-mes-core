@@ -1,12 +1,12 @@
-import structlog
-import os
+import socket
 import subprocess
 import tempfile
 import time
-import logging
-import socket
 from pathlib import Path
 from typing import Any, Optional
+
+import structlog
+
 logger = structlog.get_logger('mes_core.host_adapters.renode')
 
 class RenodeRunnerError(Exception):
@@ -15,7 +15,7 @@ class RenodeRunnerError(Exception):
 class RenodeRunner:
     """
     Manages the lifecycle of a headless Renode simulation process.
-    
+
     This acts as a digital twin for the physical hardware, allowing the
     pytest-mes-core FSM to execute its boot sequences and integration tests
     without a physical board attached.
@@ -39,16 +39,21 @@ class RenodeRunner:
         if not self.script_path.exists():
             raise FileNotFoundError(f'Renode script not found: {self.script_path}')
         logger.info('starting_headless_simulation_using_name', name=self.script_path.name)
-        cmd = ['renode', '--disable-x11', '--port', str(self.monitor_port), '-e', f's @{self.script_path.absolute()}']
+        target_path = str(self.script_path.resolve())
+        script_arg = f's @"{target_path}"' if ' ' in target_path else f's @{target_path}'
+        cmd = ['renode', '--disable-x11', '--port', str(self.monitor_port), '-e', script_arg]
         self._log_path = Path(tempfile.gettempdir()) / f'mes_renode_{self.monitor_port}.log'
-        self._log_file = open(self._log_path, 'w')
-        self._process = subprocess.Popen(cmd, stdout=self._log_file, stderr=subprocess.STDOUT, text=True)
-        if not self._wait_for_port(self.monitor_port, timeout=10.0):
+        try:
+            self._log_file = open(self._log_path, 'w')
+            self._process = subprocess.Popen(cmd, stdout=self._log_file, stderr=subprocess.STDOUT, text=True)
+            if not self._wait_for_port(self.monitor_port, timeout=10.0):
+                raise RenodeRunnerError(
+                    f'Renode failed to bind monitor port {self.monitor_port}. '
+                    f'See simulation log at {self._log_path}'
+                )
+        except BaseException:
             self.stop()
-            raise RenodeRunnerError(
-                f'Renode failed to bind monitor port {self.monitor_port}. '
-                f'See simulation log at {self._log_path}'
-            )
+            raise
         logger.info('simulation_running_monitor_monitor_port_uart_uart_port', monitor_port=self.monitor_port, uart_port=self.uart_port)
 
     def stop(self) -> None:
@@ -60,6 +65,7 @@ class RenodeRunner:
                 self._process.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 self._process.kill()
+                self._process.wait()
             self._process = None
         if self._log_file:
             try:
@@ -70,8 +76,10 @@ class RenodeRunner:
 
     def _wait_for_port(self, port: int, timeout: float) -> bool:
         """Polls a TCP port until it accepts connections."""
-        start_time = time.time()
-        while time.time() - start_time < timeout:
+        start_time = time.monotonic()
+        while time.monotonic() - start_time < timeout:
+            if self._process and self._process.poll() is not None:
+                return False
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 sock.settimeout(0.5)
                 if sock.connect_ex(('127.0.0.1', port)) == 0:

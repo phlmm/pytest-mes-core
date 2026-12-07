@@ -1,7 +1,9 @@
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, MagicMock
-from transitions.core import MachineError
-from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine, BootStrategy, KernelPanicError, DutState
+
+from pytest_mes_core.state_machine import BootStrategy, DutState, EmbeddedLinuxStateMachine, KernelPanicError
+
 
 def _pin_cfg_defaults(mock_cfg: MagicMock) -> None:
     """Pin the six Fix-6 StateMachineConfig fields to their real default values.
@@ -54,7 +56,7 @@ async def test_fsm_power_cycle_error_handling(monkeypatch):
 async def test_fsm_panic_event_during_boot(monkeypatch):
     """Edge Case: UartEventStream yields a KernelPanic."""
     monkeypatch.setattr('builtins.input', lambda _: None)
-    from pytest_mes_core.state_machine import UartEventStream, PanicDetected
+    from pytest_mes_core.state_machine import PanicDetected
     serial_mock = MagicMock()
     serial_mock.raw_read_chunk.return_value = b''
     stream_mock = MagicMock()
@@ -112,7 +114,6 @@ async def test_fsm_hot_login_fallback_to_cold_boot(monkeypatch):
     """Edge Case: Hot login fails because the target doesn't show a shell prompt,
     so the FSM must fall back to a full cold boot power cycle."""
     monkeypatch.setattr('builtins.input', lambda _: None)
-    from pytest_mes_core.transports import TransportTimeoutError
     serial_mock = MagicMock()
     stream_mock = MagicMock()
 
@@ -121,8 +122,9 @@ async def test_fsm_hot_login_fallback_to_cold_boot(monkeypatch):
         yield
 
     def mock_open_success(*args, **kwargs):
-        from pytest_mes_core.state_machine import PromptDetected
         import time
+
+        from pytest_mes_core.state_machine import PromptDetected
         yield PromptDetected(elapsed_s=time.time(), prompt_type='shell')
     stream_mock.open.side_effect = [mock_open_fail(), mock_open_success()]
     mock_cfg = MagicMock()
@@ -177,8 +179,9 @@ async def test_fsm_os_userland_heartbeat_fail_escalates_to_hot_login(monkeypatch
     stream_mock = MagicMock()
 
     def mock_open_success(*args, **kwargs):
-        from pytest_mes_core.state_machine import PromptDetected
         import time
+
+        from pytest_mes_core.state_machine import PromptDetected
         yield PromptDetected(elapsed_s=time.time(), prompt_type='shell')
     stream_mock.open.side_effect = [mock_open_success()]
     mock_cfg = MagicMock()
@@ -264,7 +267,7 @@ async def test_fsm_state_changed_event_carries_state_names(monkeypatch):
     "ENERGIZED"), not the numeric auto() value pydantic would otherwise
     coerce an Enum member into (e.g. "2")."""
     monkeypatch.setattr('builtins.input', lambda _: None)
-    from pytest_mes_core.events import bus, hookimpl, StateChanged
+    from pytest_mes_core.events import StateChanged, bus, hookimpl
     captured = []
 
     class Listener:
@@ -294,3 +297,21 @@ async def test_fsm_state_changed_event_carries_state_names(monkeypatch):
     assert last.new_state == 'ENERGIZED'
     assert isinstance(last.new_state, str) and (not last.new_state.isdigit())
     assert isinstance(last.old_state, str) and (not last.old_state.isdigit())
+
+
+def test_fsm_power_off_from_dirty_always_disables_psu(monkeypatch):
+    import time
+    monkeypatch.setattr(time, 'sleep', lambda _s: None)
+    mock_cfg = MagicMock()
+    _pin_cfg_defaults(mock_cfg)
+    psu_mock = MagicMock()
+    psu_mock.measure_current.return_value = 0.0
+    serial_mock = MagicMock()
+    serial_mock.is_connected = False
+    ssh_mock = MagicMock()
+    ssh_mock.is_connected = False
+    fsm = EmbeddedLinuxStateMachine(psu=psu_mock, serial=serial_mock, ssh=ssh_mock, cfg=mock_cfg)
+    assert fsm.state == DutState.DIRTY
+    fsm.power_off()
+    psu_mock.disable_output.assert_called_once()
+    assert fsm.state == DutState.POWER_OFF

@@ -1,16 +1,25 @@
+"""
+Unit tests for EphemeralSerialClient.
+
+All hardware is mocked -- no real UART required.
+Strategy: inject a mock serial.Serial into client.ser so all code paths
+that check `self.ser and self.ser.is_open` are exercised.
+"""
 from __future__ import annotations
-'\nUnit tests for EphemeralSerialClient.\n\nAll hardware is mocked — no real UART required.\nStrategy: inject a mock serial.Serial into client.ser so all code paths\nthat check `self.ser and self.ser.is_open` are exercised.\n'
+
 import queue
 import threading
 import time
-import uuid
 from typing import List
-from unittest.mock import MagicMock, PropertyMock, patch, call
+from unittest.mock import MagicMock, PropertyMock, patch
+
 import pytest
+
 import pytest_mes_core.transports.serial_client as sc_module
 from pytest_mes_core.config import HostSerialConfig
 from pytest_mes_core.transports.base import TransportConnectionError, TransportTimeoutError
 from pytest_mes_core.transports.serial_client import EphemeralSerialClient
+
 
 def _make_client(port: str='/dev/ttyUSB0', prompt: str='~#') -> EphemeralSerialClient:
     cfg = HostSerialConfig(port=port, baudrate=115200, os_shell_prompt=prompt)
@@ -89,7 +98,7 @@ class TestFlushBuffers:
 
     def test_flush_drains_subscriber_queues(self):
         client = _make_client()
-        mock_ser = _attach_mock_serial(client)
+        _attach_mock_serial(client)
         q = client.subscribe()
         q.put(b'stale_data_1')
         q.put(b'stale_data_2')
@@ -222,7 +231,7 @@ class TestExpect:
 
     def test_expect_finds_pattern_in_stream(self):
         client = _make_client()
-        mock_ser = _attach_mock_serial(client)
+        _attach_mock_serial(client)
         _feed_queue(client, b'root@board:~# ', delay=0.03)
         result = client.expect('~#', timeout_s=2.0)
         assert '~#' in result
@@ -543,12 +552,12 @@ class TestMiscMethods:
 
     def test_read_clean_stream_filters_kernel_logs(self):
         client = _make_client()
-        mock_ser = _attach_mock_serial(client)
+        _attach_mock_serial(client)
         client.parser.ingest(b'[    1.234] kernel log line\n')
         client.parser.ingest(b'normal output\n')
         lines = list(client.read_clean_stream(filter_kernel=True))
-        assert not any(('kernel log' in l for l in lines))
-        assert any(('normal output' in l for l in lines))
+        assert not any(('kernel log' in line for line in lines))
+        assert any(('normal output' in line for line in lines))
 
     def test_read_clean_stream_no_filter_returns_all(self):
         client = _make_client()
@@ -556,7 +565,7 @@ class TestMiscMethods:
         client.parser.ingest(b'[    1.234] kernel log line\n')
         client.parser.ingest(b'normal output\n')
         lines = list(client.read_clean_stream(filter_kernel=False))
-        assert any(('kernel log' in l for l in lines))
+        assert any(('kernel log' in line for line in lines))
 
     def test_live_buffer_returns_parser_buffer(self):
         client = _make_client()
@@ -725,6 +734,5 @@ class TestUsbHardwareReset:
     def test_reset_hardware(self):
         client = _make_client(port='/dev/ttyACM5')
         client.reset_hardware = MagicMock()
-        import anyio
         client.reset_hardware()
         client.reset_hardware.assert_called_once()

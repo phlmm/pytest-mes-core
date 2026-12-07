@@ -1,8 +1,10 @@
 import pytest
-from pytest_mes_core.protocols.ethernet import EthernetValidator
+
 from pytest_mes_core.config import EthernetConfig
+from pytest_mes_core.protocols.ethernet import EthernetValidator
 from pytest_mes_core.transports.base import CommandResult
 from tests.mocks.virtual_transport import MockTransport
+
 
 @pytest.fixture
 def eth_config():

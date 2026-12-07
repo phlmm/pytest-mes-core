@@ -1,24 +1,44 @@
 # src/pytest_mes_core/telemetry/base.py
-import time
+import math
+import re
 from datetime import datetime, timezone
-from typing import Dict, Any, Protocol, Optional, Union, Literal
-from pydantic import BaseModel, Field, ConfigDict, model_validator
+from typing import Any, ClassVar, Dict, Literal, Optional, Protocol, Union
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from pytest_mes_core.protocols.base import ValidatorResult
 
 
-def _coerce_json_safe(value: Any) -> Any:
+def sanitize_filename_component(val: Any) -> str:
+    """Replace path separators and non-filename characters safely."""
+    cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', str(val)).strip('_')
+    return cleaned or 'UNKNOWN'
+
+
+def _coerce_json_safe(value: Any, _seen: Optional[set[int]] = None) -> Any:
     """Recursively coerce a value into something json-serializable.
 
-    Keeps primitives (str/int/float/bool/None) as-is, recurses into
-    lists/dicts to catch nested non-serializable objects, and stringifies
-    anything else (Exceptions, sockets, arbitrary objects, etc.).
+    Keeps finite primitives (str/int/float/bool/None) as-is, stringifies
+    non-finite floats (NaN/Inf), recurses into containers while coercing dict
+    keys to str, and stringifies anything else.
     """
-    if isinstance(value, dict):
-        return {k: _coerce_json_safe(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_coerce_json_safe(v) for v in value]
-    if isinstance(value, (str, int, float, bool, type(None))):
+    if isinstance(value, (bool, str, int, type(None))):
         return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, (dict, list, tuple, set)):
+        if _seen is None:
+            _seen = set()
+        obj_id = id(value)
+        if obj_id in _seen:
+            return "<circular ref>"
+        _seen.add(obj_id)
+        try:
+            if isinstance(value, dict):
+                return {str(k): _coerce_json_safe(v, _seen) for k, v in value.items()}
+            return [_coerce_json_safe(v, _seen) for v in value]
+        finally:
+            _seen.remove(obj_id)
     return str(value)
 
 # ==========================================
@@ -55,7 +75,7 @@ class StationContext(BaseModel):
 
     # The Hardware BOM/Manifest of the specific board being tested
     dut_manifest: Dict[str, Any] = Field(default_factory=dict)
-    
+
     # The OS / Software layer versions of the board
     software_manifest: Dict[str, Any] = Field(default_factory=dict)
 
@@ -68,6 +88,7 @@ class TestRecord(BaseModel):
     The Ultimate Telemetry Payload.
     Fuses the Factory Metadata with the physical hardware evaluation.
     """
+    __test__: ClassVar[bool] = False
     # Allow arbitrary types so Pytest doesn't crash if an engineer injects a weird object
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -82,20 +103,26 @@ class TestRecord(BaseModel):
     result: Optional[ValidatorResult] = Field(default=None, exclude=True)
 
     station_context: Optional[StationContext] = None
-    metrics: Dict[str, Union[float, int, str]] = Field(default_factory=dict)
+    metrics: Dict[str, Union[bool, int, float, str]] = Field(default_factory=dict)
     context: Dict[str, Any] = Field(default_factory=dict)
     timestamp_utc: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def sanitize(self) -> None:
-        """Coerce non-serializable objects in context/metrics to strings.
+        """Coerce non-serializable objects and align outcome/passed fields."""
+        if "outcome" not in self.model_fields_set and "passed" in self.model_fields_set:
+            self.outcome = "passed" if self.passed else "failed"
+        elif "passed" not in self.model_fields_set and self.outcome in ("passed", "failed", "skipped"):
+            self.passed = self.outcome == "passed"
 
-        Must be called immediately before serialization: context and metrics
-        are mutated freely after construction (fixtures, absorb(), tests), so
-        the construction-time validator alone cannot guarantee a dumpable
-        record.
-        """
-        self.context = {k: _coerce_json_safe(v) for k, v in self.context.items()}
-        self.metrics = {k: _coerce_json_safe(v) for k, v in self.metrics.items()}
+        self.context = {str(k): _coerce_json_safe(v) for k, v in self.context.items()}
+        clean_metrics: Dict[str, Union[bool, int, float, str]] = {}
+        for k, v in self.metrics.items():
+            cv = _coerce_json_safe(v)
+            if isinstance(cv, (bool, int, float, str)):
+                clean_metrics[str(k)] = cv
+            else:
+                clean_metrics[str(k)] = str(cv)
+        self.metrics = clean_metrics
 
     @model_validator(mode='after')
     def _sanitize_context(self) -> 'TestRecord':
@@ -149,7 +176,7 @@ class TelemetryExporter(Protocol):
         ...
 
 
-    def end_session(self, session_passed: bool) -> None:
+    def end_session(self, session_passed: Union[bool, StationContext] = True) -> None:
         """
         Finalizes the run.
         Closes DB connections, zips artifacts, or generates the final JSON payload.

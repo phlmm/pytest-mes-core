@@ -1,11 +1,21 @@
+"""
+Unit tests for MqttClient TLS wiring and safe_run timing edge cases.
+
+paho.mqtt.client.Client is mocked -- no real broker required. Follows the
+mocking style used in test_serial_client.py / test_failover_unit.py: patch
+the constructor, inject a MagicMock, and inspect call args.
+"""
 from __future__ import annotations
-'\nUnit tests for MqttClient TLS wiring and safe_run timing edge cases.\n\npaho.mqtt.client.Client is mocked — no real broker required. Follows the\nmocking style used in test_serial_client.py / test_failover_unit.py: patch\nthe constructor, inject a MagicMock, and inspect call args.\n'
+
 import queue
 import time
 from unittest.mock import MagicMock, patch
+
 import pytest
+
 from pytest_mes_core.config.protocols import HostMqttConfig
 from pytest_mes_core.transports.mqtt_client import MqttClient
+
 
 def _make_client(**cfg_kwargs) -> tuple[MqttClient, MagicMock]:
     cfg = HostMqttConfig(broker_ip='10.0.0.5', **cfg_kwargs)

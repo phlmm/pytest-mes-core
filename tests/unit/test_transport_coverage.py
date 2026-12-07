@@ -1,18 +1,28 @@
+"""
+Comprehensive transport layer coverage tests.
+
+Targets previously uncovered branches across:
+  - failover.py  (async paths, passthrough methods, connect-lock, unsubscribe)
+  - chunking.py  (start/stop idempotency, poll-loop all branches)
+  - watchdog.py  (rolling-window trim, register_panic_callback end-to-end)
+
+All transports are fully mocked -- no hardware required.
+"""
 from __future__ import annotations
-import anyio
-import functools
-'\nComprehensive transport layer coverage tests.\n\nTargets previously uncovered branches across:\n  - failover.py  (async paths, passthrough methods, connect-lock, unsubscribe)\n  - chunking.py  (start/stop idempotency, poll-loop all branches)\n  - watchdog.py  (rolling-window trim, register_panic_callback end-to-end)\n\nAll transports are fully mocked — no hardware required.\n'
+
 import queue
 import threading
 import time
-from functools import partial
 from typing import List
-from unittest.mock import MagicMock, MagicMock, PropertyMock, call
+from unittest.mock import MagicMock, PropertyMock
+
 import pytest
+
 from pytest_mes_core.transports.base import CommandResult, TransportConnectionError
 from pytest_mes_core.transports.chunking import HostSideBuffer
 from pytest_mes_core.transports.failover import FailoverTransport
 from pytest_mes_core.transports.watchdog import UartKernelWatchdog
+
 
 def _ok(stdout: str='MES_PING') -> CommandResult:
     return CommandResult(command='echo', stdout=stdout, stderr='', exited=0, ok=True, duration_s=0.01)
@@ -403,7 +413,7 @@ class TestHostSideBuffer:
         buf = HostSideBuffer(transport, '/var/log/test.log', poll_interval_s=0.5)
         buf.start()
         time.sleep(1.5)
-        lines = buf.stop()
+        buf.stop()
         assert buf._thread is None or not buf._thread.is_alive()
 
     def test_poll_loop_uses_fallback_parser_on_failover(self):

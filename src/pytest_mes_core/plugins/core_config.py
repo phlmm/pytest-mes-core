@@ -1,4 +1,3 @@
-import structlog
 """
 Core Configuration & Session Lifecycle Plugin
 
@@ -6,18 +5,30 @@ This module acts as the initialization layer for the pytest-mes-core framework.
 It manages command-line argument parsing, hardware configuration validation (via TOML),
 and the global execution lifecycle, including safety systems and telemetry.
 """
-import os
-import pytest
 import logging
+import os
+import re
 import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+
+import pytest
+import structlog
+
 from pytest_mes_core.config import StationEnvironment, load_toml_config
-from pytest_mes_core.host_adapters.safety import EStopWatchdog
 from pytest_mes_core.host_adapters.diagnostics import ResourceDiagnostics
-from pytest_mes_core.telemetry import StationContext, TelemetryExporter, JsonlTelemetryExporter, OperatorReceiptExporter, DeveloperMarkdownExporter, CompositeTelemetryExporter
+from pytest_mes_core.host_adapters.safety import EStopWatchdog
+from pytest_mes_core.telemetry import (
+    CompositeTelemetryExporter,
+    DeveloperMarkdownExporter,
+    JsonlTelemetryExporter,
+    OperatorReceiptExporter,
+    StationContext,
+    TelemetryExporter,
+)
+
 logger = structlog.get_logger('mes_core.config')
 
 def _arm_estop_watchdog(bom: StationEnvironment, config: pytest.Config) -> None:
@@ -30,16 +41,18 @@ def _arm_estop_watchdog(bom: StationEnvironment, config: pytest.Config) -> None:
     """
     if not (bom.e_stop and bom.e_stop.enabled):
         return
-    watchdog = EStopWatchdog(bom.e_stop)
+    watchdog: Optional[EStopWatchdog] = None
     try:
+        watchdog = EStopWatchdog(bom.e_stop)
         watchdog.__enter__()
         config._mes_watchdog = watchdog
     except Exception as e:
         logger.critical('fatal_e_stop_watchdog_failed_to_arm_e', e=e)
-        try:
-            watchdog.__exit__(None, None, None)
-        except Exception:
-            pass
+        if watchdog is not None:
+            try:
+                watchdog.__exit__(None, None, None)
+            except Exception:
+                pass
         if getattr(bom.e_stop, 'required', True):
             pytest.exit(
                 'MES Framework aborted: E-Stop safety watchdog failed to arm and '
@@ -80,6 +93,8 @@ def pytest_load_initial_conftests(early_config: pytest.Config, parser: pytest.Pa
         parser: The argument parser.
         args: The raw list of command-line arguments.
     """
+    if '--generate-mes-config' in args and not any((arg.startswith('--operator-id') for arg in args)):
+        args.append('--operator-id=CONFIG_GEN')
     if not any((arg.startswith('--html') for arg in args)):
         args.extend(['--html=.mes_tmp_report.html', '--self-contained-html'])
 
@@ -137,29 +152,29 @@ def pytest_configure(config: pytest.Config) -> None:
         _level = logging.DEBUG
         _level_name = 'DEBUG'
 
-    # ── stdlib logging ────────────────────────────────────────────────────────
+    # -- stdlib logging --
     config.option.log_cli_level = _level_name
     logging.getLogger('transitions').setLevel(_level)
     logging.getLogger('paramiko').setLevel(_level)
 
-    # ── structlog → stdlib bridge ─────────────────────────────────────────────
+    # -- structlog -> stdlib bridge --
     # Route every structlog call through the Python stdlib logging tree so that
     # pytest's log_cli_level, caplog, and --log-level all apply uniformly.
     #
     # Design: we use a plain string-rendering terminal processor instead of the
     # wrap_for_formatter + ProcessorFormatter pattern.  ProcessorFormatter only
-    # works when YOU control every handler's formatter — pytest installs its own
+    # works when YOU control every handler's formatter -- pytest installs its own
     # LogCaptureHandler AFTER pytest_configure returns, bypassing any formatter
     # we set on the root logger.  A string renderer avoids this entirely:
     # structlog converts the event dict to a string before handing off to stdlib,
     # so pytest's %(message)s gets clean text regardless of which handler fires.
     import structlog as _sl
 
-    # Keys that pytest's log_cli_format already provides — strip from inline output.
+    # Keys that pytest's log_cli_format already provides -- strip from inline output.
     _BOILERPLATE = frozenset({"level", "logger", "timestamp"})
 
-    def _mes_log_renderer(logger_name, method, event_dict):
-        """Terminal structlog processor → clean stdlib-compatible string.
+    def _mes_log_renderer(logger_name: Any, method: Any, event_dict: dict[str, Any]) -> str:
+        """Terminal structlog processor -> clean stdlib-compatible string.
 
         Output format:  <event>  [key=val ...]
         Example:        tezi_flash_done  duration_s=3.93 target='eMMC'
@@ -185,6 +200,10 @@ def pytest_configure(config: pytest.Config) -> None:
 
     # Align root logger level so stdlib propagation doesn't silently drop records.
     logging.getLogger().setLevel(_level)
+    if config.getoption('--generate-mes-config', default=False):
+        from pytest_mes_core.templates import generate_sample_config
+        generate_sample_config(Path(config.getoption('--env-config')))
+        pytest.exit('Generated sample MES configuration.', returncode=0)
     toml_path = Path(config.getoption('--env-config'))
     if toml_path.exists():
         try:
@@ -192,7 +211,14 @@ def pytest_configure(config: pytest.Config) -> None:
             config._mes_bom = bom
             _arm_estop_watchdog(bom, config)
             session_id = str(uuid.uuid4())
-            ctx = StationContext(facility=bom.station_meta.facility, jig_id=bom.station_meta.jig_id, operator_id=config.getoption('--operator-id', default='UNKNOWN'), dut_serial=config.getoption('--board-serial', default='UNKNOWN'), work_order=config.getoption('--work-order', default='UNKNOWN'))
+            ctx = StationContext(
+                facility=bom.station_meta.facility,
+                environment=bom.station_meta.environment,
+                jig_id=bom.station_meta.jig_id,
+                operator_id=config.getoption('--operator-id', default='UNKNOWN'),
+                dut_serial=config.getoption('--board-serial', default='UNKNOWN'),
+                work_order=config.getoption('--work-order', default='UNKNOWN'),
+            )
             setattr(ctx, 'run_id', session_id)
             if bom.telemetry.exporter_type == 'jsonl':
                 target_dir = Path(bom.telemetry.log_directory) if bom.telemetry.log_directory else Path('artifacts/evse_telemetry')
@@ -229,7 +255,7 @@ def pytest_configure(config: pytest.Config) -> None:
             logger.info('bootstrapping_mes_session_for_jig_jig_id', jig_id=bom.station_meta.jig_id)
         except pytest.exit.Exception:
             # pytest.exit() raises _pytest.outcomes.Exit, which subclasses
-            # Exception — it must escape this catch-all or the deliberate
+            # Exception -- it must escape this catch-all or the deliberate
             # session aborts above (E-Stop arming, telemetry init) are
             # silently swallowed and the session runs anyway.
             raise
@@ -238,7 +264,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """
-    Pre-flight resource check — runs once after collection, before any test setup.
+    Pre-flight resource check -- runs once after collection, before any test setup.
 
     Iterates over every serial port declared in the TOML BOM (host_serial entries
     and the PSU serial port when vendor-specific serial comms are used) and verifies
@@ -277,7 +303,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     for alias, port in ports_to_check.items():
         owner = ResourceDiagnostics.get_device_owner(port)
         if owner:
-            locked.append(f"  [{alias}] {port}  →  locked by {owner}")
+            locked.append(f"  [{alias}] {port}  ->  locked by {owner}")
             logger.critical(
                 'pre_flight_resource_locked',
                 alias=alias, port=port, owner=owner,
@@ -306,6 +332,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         exitstatus: The exit status code.
     """
     config = session.config
+    config._mes_exitstatus = int(exitstatus)
     telemetry_sink = getattr(config, '_mes_telemetry_sink', None)
     if not telemetry_sink or not telemetry_sink.context:
         return
@@ -382,18 +409,25 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     if watchdog:
         watchdog.__exit__(None, None, None)
     if telemetry_sink:
-        tests_failed = bool(getattr(config.pluginmanager.get_plugin('session'), 'testsfailed', False))
-        session_passed = not tests_failed
-        telemetry_sink.end_session(session_passed=session_passed)
+        sess = config.pluginmanager.get_plugin('session')
+        exitstatus = getattr(config, '_mes_exitstatus', None)
+        tests_collected = getattr(sess, 'testscollected', 0) if sess else 0
+        tests_failed = bool(getattr(sess, 'testsfailed', False)) if sess else False
+        session_passed = (exitstatus == 0) and (tests_collected > 0) and (not tests_failed)
+        try:
+            telemetry_sink.end_session(session_passed=session_passed)
+        except Exception as e:
+            logger.error('telemetry_end_session_failed', error=str(e))
         htmlpath = getattr(config.option, 'htmlpath', None)
         if htmlpath and os.path.exists(htmlpath):
             try:
                 ctx = telemetry_sink.context if telemetry_sink else None
                 status = 'PASS' if session_passed else 'FAIL'
                 time_str = datetime.now().strftime('%H-%M-%S')
-                safe_operator = ctx.operator_id.replace('/', '_') if ctx else 'UNKNOWN'
-                serial = ctx.dut_serial if ctx else 'PENDING'
-                hw_sn = ctx.dut_manifest.get('HW_SN_CARRIER', '') if ctx else ''
+                safe_operator = re.sub(r'[^A-Za-z0-9._-]', '_', ctx.operator_id) if ctx else 'UNKNOWN'
+                serial = re.sub(r'[^A-Za-z0-9._-]', '_', ctx.dut_serial) if ctx else 'PENDING'
+                raw_hw_sn = ctx.dut_manifest.get('HW_SN_CARRIER', '') if ctx else ''
+                hw_sn = re.sub(r'[^A-Za-z0-9._-]', '_', str(raw_hw_sn)) if raw_hw_sn else ''
                 hw_sn_part = f'_HW-{hw_sn}' if hw_sn else ''
                 html_dir = getattr(config, '_mes_html_dir', Path('artifacts/evse_telemetry/html_reports'))
                 html_dir.mkdir(parents=True, exist_ok=True)
@@ -410,6 +444,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
             try:
                 target_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(spool_dir, target_dir, dirs_exist_ok=True)
+                shutil.rmtree(spool_dir, ignore_errors=True)
                 logger.info('telemetry_spool_successfully_synced_to_target_dir', target_dir=target_dir)
             except Exception as e:
                 logger.error('warning_failed_to_sync_telemetry_spool_to_nfs_target_dir_e', target_dir=target_dir, e=e)
@@ -448,7 +483,7 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: pyte
     transports = []
     if bom.ssh_targets:
         transports.append('SSH')
-    if bom.uart:
+    if bom.host_serial or bom.uart:
         transports.append('UART Serial')
     if bom.can_bus:
         transports.append('CAN Bus')

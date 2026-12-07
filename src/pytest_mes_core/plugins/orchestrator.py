@@ -1,5 +1,3 @@
-import functools
-import structlog
 """
 State Machine Orchestrator Plugin
 
@@ -7,14 +5,16 @@ This module integrates the core Finite State Machine (FSM) into the Pytest lifec
 It provides the master session-level state machine and an automatic wrapper fixture
 that enforces physical hardware states before a test is allowed to execute.
 """
-import pytest
-import logging
-from datetime import datetime, timezone
 from typing import Generator, Optional
+
+import pytest
+import structlog
+
 from pytest_mes_core.config import StationEnvironment
 from pytest_mes_core.instruments.power_supplies import ScpiPowerSupply
-from pytest_mes_core.transports import EphemeralSSHClient, EphemeralSerialClient
 from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine
+from pytest_mes_core.transports import EphemeralSerialClient, EphemeralSSHClient
+
 logger = structlog.get_logger('mes_core.orchestrator')
 
 def _resolve_target_state_name(marker: Optional[pytest.Mark]) -> str:
@@ -55,13 +55,13 @@ def dut_state_machine(request: pytest.FixtureRequest, mes_env: StationEnvironmen
         def test_force_dirty_state(dut_state_machine):
             # If a test intentionally corrupts the filesystem, mark it dirty
             # so the framework forces a hard reboot before the next test.
-            dut_state_machine.machine.mark_dirty()
+            dut_state_machine.mark_dirty()
     """
     if not hasattr(mes_env, 'state_machine') or not mes_env.state_machine or (not mes_env.state_machine.enabled):
         yield None
         return
-    if not serial_client or not ssh_client:
-        logger.warning('[State Machine] Missing required UART or SSH transports. State machine disabled.')
+    if not serial_client:
+        logger.warning('[State Machine] Missing required UART transport. State machine disabled.')
         yield None
         return
     boot_profiler_cfg = mes_env.boot_profilers.get('linux_boot') if mes_env.boot_profilers else None
@@ -74,14 +74,19 @@ def dut_state_machine(request: pytest.FixtureRequest, mes_env: StationEnvironmen
             sink = getattr(request.config, '_mes_telemetry_sink', None)
             if sink:
                 from pytest_mes_core.telemetry.base import TestRecord
-                record = TestRecord(test_name='mes_fsm_boot_profiler', passed=True, duration_s=sm.boot_metrics.get('t_boot_total_to_shell_s', 0.0), metrics=sm.boot_metrics, context={})
+                record = TestRecord(test_name='mes_fsm_boot_profiler', passed=True, outcome='passed', station_context=sink.context, duration_s=sm.boot_metrics.get('t_boot_total_to_shell_s', 0.0), metrics=sm.boot_metrics, context={})
                 sink.emit_record(record)
-        try:
-            sm.power_off()
-        except KeyboardInterrupt:
-            logger.warning("power_off_interrupted_by_ctrl_c", action="teardown_continuing")
-        except Exception as e:
-            logger.error("power_off_failed_during_teardown", error=str(e))
+        hold_on_fail = bool(request.config.getoption('--hold-on-fail', default=False))
+        any_failed = bool(getattr(request.config, '_mes_any_failed', False))
+        if hold_on_fail and any_failed:
+            logger.warning('hold_on_fail_active_skipping_fsm_power_off')
+        else:
+            try:
+                sm.power_off()
+            except KeyboardInterrupt:
+                logger.warning("power_off_interrupted_by_ctrl_c", action="teardown_continuing")
+            except Exception as e:
+                logger.error("power_off_failed_during_teardown", error=str(e))
 
 @pytest.fixture(autouse=True)
 def enforce_physical_state(request: pytest.FixtureRequest, dut_state_machine: Optional[EmbeddedLinuxStateMachine]) -> Generator[None, None, None]:
@@ -108,10 +113,10 @@ def enforce_physical_state(request: pytest.FixtureRequest, dut_state_machine: Op
         yield
         return
     marker = request.node.get_closest_marker('requires_state')
-    
+    current_state_name = dut_state_machine.state.name if hasattr(dut_state_machine.state, 'name') else str(dut_state_machine.state)
+
     if marker:
         target_state_name = _resolve_target_state_name(marker)
-        current_state_name = dut_state_machine.state.name if hasattr(dut_state_machine.state, 'name') else str(dut_state_machine.state)
         if current_state_name == target_state_name:
             if target_state_name == 'OS_USERLAND' and hasattr(dut_state_machine, 'verify_heartbeat'):
                 if not dut_state_machine.verify_heartbeat():
@@ -130,10 +135,18 @@ def enforce_physical_state(request: pytest.FixtureRequest, dut_state_machine: Op
             dut_state_machine.boot_to_bootloader()
         elif target_state_name == 'OS_USERLAND':
             dut_state_machine.boot_to_os()
-            
+        elif target_state_name == 'RECOVERY':
+            dut_state_machine.boot_to_recovery()
+        else:
+            raise pytest.UsageError(f"Unknown requires_state target: '{target_state_name}'")
+    elif current_state_name == 'DIRTY':
+        logger.info('recovering_dirty_board_to_os_userland')
+        dut_state_machine.boot_to_os()
+
     yield
+    rep_setup = getattr(request.node, 'rep_setup', None)
     rep_call = getattr(request.node, 'rep_call', None)
-    if rep_call and rep_call.failed:
+    if (rep_setup and rep_setup.failed) or (rep_call and rep_call.failed):
         if hasattr(dut_state_machine.machine, 'get_graph'):
             try:
                 import os

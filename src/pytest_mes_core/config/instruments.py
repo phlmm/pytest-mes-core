@@ -1,8 +1,11 @@
+import re
 from typing import Dict, List, Literal, Optional, Union
-from pydantic import field_validator
-from pydantic import Field, computed_field, model_validator
+
+from pydantic import Field, SecretStr, computed_field, field_validator, model_validator
 from typing_extensions import Annotated
+
 from pytest_mes_core.config.base import BaseHardwareConfig
+
 
 class RigolPsuConfig(BaseHardwareConfig):
     vendor: Literal["rigol"]
@@ -10,12 +13,16 @@ class RigolPsuConfig(BaseHardwareConfig):
     channel: int = Field(default=1, ge=1, le=3)
     enable_data_logging: bool = Field(default=False)
     log_interval_s: float = Field(default=0.1, gt=0.0)
+    default_voltage: Optional[float] = None
+    default_current: Optional[float] = None
 
 class KeysightPsuConfig(BaseHardwareConfig):
     vendor: Literal["keysight"]
     visa_resource: str
     enable_data_logging: bool = Field(default=False)
     log_interval_s: float = Field(default=0.1, gt=0.0)
+    default_voltage: Optional[float] = None
+    default_current: Optional[float] = None
 
 class FnirsiPsuConfig(BaseHardwareConfig):
     vendor: Literal["fnirsi"]
@@ -73,6 +80,12 @@ class BootstrapConfig(BaseHardwareConfig):
         default_factory=lambda: {"recovery": [1], "normal": [0]}
     )
 
+    @model_validator(mode='after')
+    def _validate_pins_distinct(self) -> 'BootstrapConfig':
+        if self.reset_pin in self.boot_pins:
+            raise ValueError(f"reset_pin ({self.reset_pin}) cannot also appear in boot_pins ({self.boot_pins}).")
+        return self
+
 class UsbSdMuxConfig(BaseHardwareConfig):
     serial_id: str
     # Accept either a stable by-id path (/dev/disk/by-id/...) or a raw node (/dev/sdX).
@@ -117,11 +130,11 @@ class TeziProvisioningConfig(BaseHardwareConfig):
 
     @model_validator(mode='after')
     def validate_crypto_requirements(self) -> 'TeziProvisioningConfig':
-        if self.payload_sha256:
-            if len(self.payload_sha256) != 64:
-                raise ValueError("Provided payload_sha256 is not a valid 64-character SHA256 hash.")
-            if not self.payload_uri.startswith("https://") and not self.payload_uri.startswith("http://"):
-                raise ValueError("SHA256 validation requires a remote HTTP/HTTPS payload_uri.")
+        is_remote = self.payload_uri.startswith(("https://", "http://"))
+        if is_remote and not self.payload_sha256:
+            raise ValueError("Remote HTTP/HTTPS payload_uri requires payload_sha256.")
+        if self.payload_sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", self.payload_sha256):
+            raise ValueError("Provided payload_sha256 is not a valid 64-character SHA256 hash.")
         return self
 
 class MicrochipIcpConfig(BaseHardwareConfig):
@@ -131,14 +144,14 @@ class MicrochipIcpConfig(BaseHardwareConfig):
     firmware_path: str
     flash_timeout_s: int = Field(default=45, gt=0)
     mutex_timeout_s: float = Field(default=60.0)
-    extra_flags: List[str] = Field(default_factory=lambda: ["W3.3"])
+    extra_flags: List[str] = Field(default_factory=lambda: ["-W3.3"])
 
 class BootProfilerConfig(BaseHardwareConfig):
     port: str
     baudrate: int = Field(default=115200, gt=0)
     timeout_s: float = Field(default=60.0, gt=0)
     auto_login_user: Optional[str] = None
-    auto_login_password: Optional[str] = None
+    auto_login_password: Optional[SecretStr] = None
     milestones: Dict[str, str] = Field(default_factory=dict)
 
 class HidScannerConfig(BaseHardwareConfig):

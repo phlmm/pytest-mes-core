@@ -10,9 +10,12 @@ an honest "probe_rs_halt_unsupported" warning instead of a misleading
 subprocess.run is mocked -- no probe-rs binary or hardware required.
 """
 from unittest.mock import MagicMock, patch
+
 import structlog
+
 from pytest_mes_core.config.instruments import ProbeRsTargetConfig
 from pytest_mes_core.transports.probe_rs_client import ProbeRsTransport
+
 
 def _make_transport() -> ProbeRsTransport:
     cfg = ProbeRsTargetConfig(chip='STM32F407VG', protocol='swd', speed=4000)

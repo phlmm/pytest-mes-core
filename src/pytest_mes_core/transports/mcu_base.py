@@ -1,5 +1,6 @@
-import structlog
 from typing import Protocol, runtime_checkable
+
+import structlog
 
 logger = structlog.get_logger('mes_core.transports.mcu')
 
@@ -9,7 +10,7 @@ class McuTransport(Protocol):
     Contract for Bare-Metal MCU Transports (e.g., SWD/JTAG Debug Probes).
     Any custom PyOCD or OpenOCD driver must implement this interface.
     """
-    
+
     @property
     def is_connected(self) -> bool:
         """Returns True if the debug probe is actively attached to the MCU."""

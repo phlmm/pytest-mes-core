@@ -1,8 +1,9 @@
-import pytest
 from unittest.mock import MagicMock
-from pytest_mes_core.protocols.mmio import MmioValidator
+
 from pytest_mes_core.config import MmioConfig
-from pytest_mes_core.transports import CommandResult, TransportTimeoutError, TransportConnectionError
+from pytest_mes_core.protocols.mmio import MmioValidator
+from pytest_mes_core.transports import CommandResult, TransportConnectionError, TransportTimeoutError
+
 
 def test_mmio_read_success_no_expected():
     mock_dut = MagicMock()

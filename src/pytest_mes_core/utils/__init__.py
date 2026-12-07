@@ -1,6 +1,6 @@
-from .process import ProcessExecutionError, ProcessTimeoutError, LiveProcess
-from .daemon import DaemonStartupError, DaemonProcess
-from .device_crypto import DeviceCrypto
+from .daemon import DaemonProcess, DaemonStartupError
+from .device_crypto import DeviceCrypto, DeviceCryptoError
+from .process import LiveProcess, ProcessExecutionError, ProcessTimeoutError
 
 __all__ = [
     "ProcessExecutionError",
@@ -9,4 +9,5 @@ __all__ = [
     "DaemonStartupError",
     "DaemonProcess",
     "DeviceCrypto",
+    "DeviceCryptoError",
 ]

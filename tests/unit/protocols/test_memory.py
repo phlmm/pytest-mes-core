@@ -1,7 +1,8 @@
-import pytest
 from unittest.mock import MagicMock
+
 from pytest_mes_core.protocols.memory import RamValidator
 from pytest_mes_core.transports import CommandResult, TransportTimeoutError
+
 
 def test_ram_validator_no_edac_success():
     mock_dut = MagicMock()

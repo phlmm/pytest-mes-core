@@ -1,8 +1,11 @@
-import pytest
 from unittest.mock import MagicMock, patch
-from pytest_mes_core.protocols.usb import UsbMassStorageValidator
+
+import pytest
+
 from pytest_mes_core.config import UsbStorageConfig
+from pytest_mes_core.protocols.usb import UsbMassStorageValidator
 from pytest_mes_core.transports import CommandResult, TransportConnectionError
+
 
 @pytest.fixture
 def usb_config():

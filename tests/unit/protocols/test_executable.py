@@ -1,8 +1,9 @@
-import pytest
-from unittest.mock import MagicMock, patch
-from pytest_mes_core.protocols.executable import CustomPayloadValidator, FATAL_SIGNALS
+from unittest.mock import MagicMock
+
 from pytest_mes_core.config import ExecutableConfig
-from pytest_mes_core.transports import CommandResult, TransportTimeoutError, TransportConnectionError
+from pytest_mes_core.protocols.executable import FATAL_SIGNALS, CustomPayloadValidator
+from pytest_mes_core.transports import CommandResult, TransportTimeoutError
+
 
 def test_run_binary_success():
     mock_dut = MagicMock()

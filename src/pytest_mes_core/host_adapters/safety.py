@@ -1,10 +1,10 @@
-import structlog
 import os
-import time
 import signal
 import threading
-import logging
-from typing import Optional, Any
+import time
+from typing import Any, Optional
+
+import structlog
 
 try:
     import gpiod
@@ -14,6 +14,7 @@ except ImportError:
     gpiod = None
 from pytest_mes_core.config import EStopConfig
 from pytest_mes_core.host_adapters.base import BaseHostAdapter, HostAdapterError
+
 logger = structlog.get_logger('mes_core.host_adapters.safety')
 
 class EStopWatchdog(BaseHostAdapter):
@@ -67,11 +68,14 @@ class EStopWatchdog(BaseHostAdapter):
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
+        self._thread = None
         if self._request:
             try:
                 self._request.release()
             except Exception as e:
                 logger.debug('failed_to_release_line_lock_e', e=e)
+            finally:
+                self._request = None
 
     def _monitor(self) -> None:
         """Background thread logic for monitoring physical E-Stop state.
@@ -101,6 +105,7 @@ class EStopWatchdog(BaseHostAdapter):
                     time.sleep(5.0)
                     logger.critical('[Safety] Pytest failed to exit cleanly within 5 seconds. Executing hard kill.')
                     os._exit(1)
+                    return
             except Exception as e:
                 consecutive_errors += 1
                 logger.warning('transient_gpio_read_error_consecutive_errors_max_consecutive_errors_e', consecutive_errors=consecutive_errors, MAX_CONSECUTIVE_ERRORS=MAX_CONSECUTIVE_ERRORS, e=e)
@@ -109,4 +114,4 @@ class EStopWatchdog(BaseHostAdapter):
                     logger.critical('[Safety] Halting process to prevent unmonitored high-voltage hazards.')
                     os.kill(os.getpid(), signal.SIGINT)
                     return
-            time.sleep(self.cfg.polling_interval_s)
+            self._stop_event.wait(self.cfg.polling_interval_s)

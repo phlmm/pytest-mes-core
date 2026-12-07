@@ -1,10 +1,11 @@
+from unittest.mock import MagicMock
+
 import pytest
-import base64
-from unittest.mock import MagicMock, patch
-from pathlib import Path
-from pytest_mes_core.provisioning.pki import PkiProvisioner, PkiPairingValidator
+
 from pytest_mes_core.provisioning import ProvisioningError
+from pytest_mes_core.provisioning.pki import PkiPairingValidator, PkiProvisioner
 from pytest_mes_core.transports.base import CommandResult
+
 
 def test_pki_provisioning_idempotency(tmp_path):
     local_key = tmp_path / 'key.pem'
@@ -76,12 +77,29 @@ def test_pki_validator_destroys_mismatched_keys():
 
     def safe_run_side_effect(cmd, *args, **kwargs):
         if 'x509' in cmd:
-            return CommandResult(command=cmd, ok=True, exited=0, stdout='MODULUS_CERT', stderr='', duration_s=0.1)
-        elif 'rsa' in cmd:
-            return CommandResult(command=cmd, ok=True, exited=0, stdout='MODULUS_KEY_MISMATCH', stderr='', duration_s=0.1)
+            return CommandResult(
+                command=cmd, ok=True, exited=0,
+                stdout='-----BEGIN PUBLIC KEY-----\nCERT_PUB\n-----END PUBLIC KEY-----',
+                stderr='', duration_s=0.1,
+            )
+        elif 'pkey' in cmd:
+            return CommandResult(
+                command=cmd, ok=True, exited=0,
+                stdout='-----BEGIN PUBLIC KEY-----\nKEY_PUB_MISMATCH\n-----END PUBLIC KEY-----',
+                stderr='', duration_s=0.1,
+            )
         return CommandResult(command=cmd, ok=True, exited=0, stdout='', stderr='', duration_s=0.1)
     mock_transport.safe_run.side_effect = safe_run_side_effect
     res = PkiPairingValidator.verify_x509_pairing(mock_transport, '/cert.pem', '/key.pem')
     assert not res.passed
     assert 'mismatch' in res.error_msg
     mock_transport.safe_run.assert_any_call('rm -f /cert.pem /key.pem')
+
+
+def test_pki_validator_rejects_empty_openssl_output():
+    mock_transport = MagicMock()
+    mock_transport.safe_run.return_value = CommandResult(
+        command='openssl', ok=True, exited=0, stdout='', stderr='', duration_s=0.1
+    )
+    res = PkiPairingValidator.verify_x509_pairing(mock_transport, '/missing_cert.pem', '/missing_key.pem')
+    assert not res.passed

@@ -7,31 +7,30 @@ All protocols strictly return the immutable ValidatorResult contract.
 
 # 1. Core Contracts (The Currency)
 from .base import ValidatorResult
+from .block_storage import BlockDeviceValidator
+from .can_bus import CanTopologyValidator
+from .efuse import NvmemEfuseValidator
 
 # 2. System & Environment
 from .environment import EnvironmentValidator
-from .time_sync import RtcTimeValidator
-from .sysfs_poller import BackgroundSysfsPoller
-from .executable import CustomPayloadValidator
 
 # 3. Networking & Communications
 from .ethernet import EthernetValidator
-from .can_bus import CanTopologyValidator
-from .uart_loopback import UartTopologyValidator
-
-# 4. Silicon & Memory
-from .memory import NativeMemoryValidator
-from .block_storage import BlockDeviceValidator
-from .efuse import NvmemEfuseValidator
-from .mmio import MmioValidator
+from .executable import CustomPayloadValidator
 
 # 5. Physical I/O
 from .gpio import GpioEdgeValidator, GpioLedActuator, GpioLoopbackValidator
 from .iio_data import IioAdcValidator, IioDacActuator
 
+# 4. Silicon & Memory
+from .memory import NativeMemoryValidator
+from .mmio import MmioValidator
+from .sysfs_poller import BackgroundSysfsPoller
+from .time_sync import RtcTimeValidator
+from .uart_loopback import UartTopologyValidator
+
 # 6. USB
 from .usb import UsbMassStorageValidator
-
 
 # ==========================================
 # STRICT PUBLIC API BOUNDARY

@@ -1,17 +1,18 @@
-import structlog
-import time
-import re
-import uuid
-import logging
-import serial
-import threading
 import queue
-from contextlib import contextmanager
-from typing import Generator, Optional, Any, AsyncGenerator
+import re
+import threading
+import time
+import uuid
+from typing import Any, Generator, Optional
+
+import serial
+import structlog
+
 from pytest_mes_core.config import HostSerialConfig
 from pytest_mes_core.transports.base import CommandResult, TransportConnectionError, TransportTimeoutError
-from pytest_mes_core.utils.uart_parser import UartStreamParser
+from pytest_mes_core.transports.constants import ANSI_ESCAPE_B
 from pytest_mes_core.transports.watchdog import UartKernelWatchdog
+from pytest_mes_core.utils.uart_parser import UartStreamParser
 
 logger = structlog.get_logger('mes_core.transports.serial')
 
@@ -22,14 +23,14 @@ class EphemeralSerialClient:
     and broadcasts RX byte-streams to multiple asynchronous subscribers
     (Watchdog, Tests, RPC Clients).
     """
-    ANSI_ESCAPE_B = re.compile(b'\x1b\\[[0-9;]*[a-zA-Z]')
+    ANSI_ESCAPE_B = ANSI_ESCAPE_B
     KERNEL_LOG_PATTERN = re.compile('^\\[\\s*\\d+\\.\\d+\\]\\s*')
 
     def __init__(self, cfg: HostSerialConfig):
         self.cfg = cfg
         self.ser: Optional[serial.Serial] = None
         self._is_locked = False
-        
+
         self._tx_lock = threading.RLock()
         self._subscribers = []
         self._sub_lock = threading.Lock()
@@ -53,13 +54,13 @@ class EphemeralSerialClient:
         self._stop_rx_event.set()
         if self._rx_thread and self._rx_thread.is_alive():
             self._rx_thread.join(timeout=1.0)
-            
+
     def subscribe(self, maxsize: int = 0) -> queue.Queue:
         q = queue.Queue(maxsize=maxsize)
         with self._sub_lock:
             self._subscribers.append(q)
         return q
-        
+
     def unsubscribe(self, q: queue.Queue):
         with self._sub_lock:
             if q in self._subscribers:
@@ -114,7 +115,7 @@ class EphemeralSerialClient:
             self.ser.rtscts = False
             self.ser.open()
             self.ser.reset_output_buffer()
-            
+
             # Interactive hardware flush: write a newline to force the USB-serial chip
             # to send any buffered RX data to the host.
             try:
@@ -132,7 +133,7 @@ class EphemeralSerialClient:
                         time.sleep(0.01)
             except Exception as e:
                 logger.warning('failed_interactive_hardware_flush_on_connect', error=str(e))
-                
+
             self.flush_buffers()
             logger.debug('bound_to_port_and_flushed_stale_os_buffers_tx_rx', port=self.cfg.port)
             self.start_rx_daemon()
@@ -159,19 +160,23 @@ class EphemeralSerialClient:
     def disconnect(self) -> None:
         self.stop_rx_daemon()
         self.watchdog.stop()
-        if self.ser and self.ser.is_open:
+        if self.ser:
             try:
-                self.ser.reset_output_buffer()
-            except Exception:
-                pass
-            try:
-                self.ser.reset_input_buffer()
-            except Exception:
-                pass
-            try:
-                self.ser.close()
-            except Exception:
-                pass
+                if self.ser.is_open:
+                    try:
+                        self.ser.reset_output_buffer()
+                    except Exception:
+                        pass
+                    try:
+                        self.ser.reset_input_buffer()
+                    except Exception:
+                        pass
+                    try:
+                        self.ser.close()
+                    except Exception:
+                        pass
+            finally:
+                self.ser = None
 
 
 
@@ -182,9 +187,9 @@ class EphemeralSerialClient:
     def expect(self, pattern: str, timeout_s: float=5.0, blast_char: str='', active_redraw: bool=True) -> str:
         if not self.is_connected or self.ser is None:
             raise TransportConnectionError('Serial port is closed.')
-        
+
         pattern_bytes = pattern.encode('utf-8')
-        
+
         q = self.subscribe(maxsize=0)
         try:
             with self._tx_lock:
@@ -203,7 +208,7 @@ class EphemeralSerialClient:
             last_rx_time = time.perf_counter()
             raw_buffer = bytearray()
             _silent_pings = 0
-            
+
             while time.perf_counter() < t_end:
                 try:
                     chunk = q.get(timeout=0.01)
@@ -211,25 +216,25 @@ class EphemeralSerialClient:
                     clean_buffer = self.ANSI_ESCAPE_B.sub(b'', raw_buffer)
                     if pattern_bytes in clean_buffer:
                         return clean_buffer.decode('utf-8', errors='replace')
-                    
+
                     if _silent_pings > 0:
                         _silent_pings = 0
                     last_rx_time = time.perf_counter()
                 except queue.Empty:
                     pass
-                
+
                 if active_redraw and time.perf_counter() - last_rx_time > 2.0:
                     _silent_pings += 1
                     with self._tx_lock:
                         if _silent_pings >= 15:
                             logger.error(
                                 '[UART] TX health suspect: %d pings unanswered (%.0f s). '
-                                'Check host→DUT UART TX wiring.',
+                                'Check host->DUT UART TX wiring.',
                                 _silent_pings, _silent_pings * 2.0,
                             )
                         elif _silent_pings >= 5:
                             logger.warning(
-                                '[UART] %d consecutive pings unanswered — possible TX line fault.',
+                                '[UART] %d consecutive pings unanswered -- possible TX line fault.',
                                 _silent_pings,
                             )
                         else:
@@ -240,7 +245,7 @@ class EphemeralSerialClient:
                         except Exception as e:
                             raise TransportConnectionError(f'UART write failed: {e}')
                     last_rx_time = time.perf_counter()
-                    
+
         finally:
             self.unsubscribe(q)
 
@@ -249,16 +254,16 @@ class EphemeralSerialClient:
         raise TransportTimeoutError(f"UART Expect Timeout: '{pattern}' not found.")
 
 
-    def write_line(self, cmd: str, sensitive: bool=False) -> None:
-        if self.ser is None:
+    def write_line(self, line: str, sensitive: bool = False) -> None:
+        if not self.is_connected or self.ser is None:
             raise TransportConnectionError('Cannot write while UART is closed.')
         with self._tx_lock:
             if sensitive:
                 logger.debug("[UART] TX -> '********'")
             else:
-                log_cmd = cmd if len(cmd) < 256 else cmd[:253] + '...'
+                log_cmd = line if len(line) < 256 else line[:253] + '...'
                 logger.debug('tx_log_cmd', log_cmd=log_cmd)
-            payload = f'{cmd}\n'.encode('utf-8')
+            payload = f'{line}\n'.encode('utf-8')
             try:
                 for i in range(0, len(payload), 16):
                     self.ser.write(payload[i:i + 16])
@@ -270,6 +275,8 @@ class EphemeralSerialClient:
     def safe_run(self, cmd: str, timeout_s: float=30.0, check_exit_code: bool=False, auto_retry: bool=False, **kwargs: Any) -> CommandResult:
         expected_prompt = kwargs.get('expected_prompt', self.cfg.os_shell_prompt)
         sensitive = bool(kwargs.get('sensitive', False))
+        suppress_kernel_logs = bool(kwargs.get('suppress_kernel_logs', not bool(re.search(r'\bdmesg\b', cmd))))
+        log_cmd = '********' if sensitive else cmd
         if not self.is_connected or self.ser is None:
             raise TransportConnectionError('Serial port is closed.')
         with self._tx_lock:
@@ -323,11 +330,16 @@ class EphemeralSerialClient:
                     if start_idx != -1:
                         stdout = stdout[start_idx + len(start_marker):]
                 clean_lines = []
+                prompt_stripped = expected_prompt.strip()
                 for line in stdout.split('\n'):
                     clean = line.strip()
-                    if not clean or expected_prompt in clean:
+                    if not clean:
                         continue
-                    if self.KERNEL_LOG_PATTERN.search(clean):
+                    if is_uboot and prompt_stripped and (clean == prompt_stripped or clean.endswith(prompt_stripped)):
+                        continue
+                    if not is_uboot and prompt_stripped and clean == prompt_stripped:
+                        continue
+                    if suppress_kernel_logs and self.KERNEL_LOG_PATTERN.search(clean):
                         logger.debug('suppressed_async_kernel_log_clean', clean=clean)
                         continue
                     clean_lines.append(clean)
@@ -338,14 +350,15 @@ class EphemeralSerialClient:
                     exited = 0
                 result = CommandResult(command=cmd, stdout=stdout_clean, stderr='', exited=exited, ok=exited == 0, duration_s=duration)
                 if check_exit_code and (not result.ok):
-                    raise RuntimeError(f"UART Command '{cmd}' failed with exit code {result.exited}:\n{result.stdout}")
+                    err_out = '' if sensitive else result.stdout
+                    raise RuntimeError(f"UART Command '{log_cmd}' failed with exit code {result.exited}:\n{err_out}")
                 return result
             except TransportTimeoutError as e:
                 duration = round(time.perf_counter() - t0, 3)
-                logger.warning('execution_timed_out_after_timeout_s_s_cmd', timeout_s=timeout_s, cmd='********' if sensitive else cmd)
-                result = CommandResult(command=cmd, stdout=self.live_buffer, stderr=str(e), exited=-1, ok=False, duration_s=duration)
+                logger.warning('execution_timed_out_after_timeout_s_s_cmd', timeout_s=timeout_s, cmd=log_cmd)
+                result = CommandResult(command=cmd, stdout='' if sensitive else self.live_buffer, stderr=str(e), exited=-1, ok=False, duration_s=duration)
                 if check_exit_code:
-                    raise RuntimeError(f"UART Command '{cmd}' timed out after {timeout_s}s")
+                    raise RuntimeError(f"UART Command '{log_cmd}' timed out after {timeout_s}s")
                 return result
 
 
@@ -422,12 +435,12 @@ class EphemeralSerialClient:
 
     def _resolve_usb_device_path(self) -> str:
         """Dynamically finds the raw USB device path for the serial port on Linux.
-        
+
         Climbs sysfs directories starting from the tty class device parent.
-        
+
         Returns:
             str: The raw USB device node path, e.g., '/dev/bus/usb/003/069'.
-            
+
         Raises:
             FileNotFoundError: If the sysfs device directory cannot be found.
             ValueError: If the USB bus or device number cannot be retrieved.
@@ -436,16 +449,16 @@ class EphemeralSerialClient:
         port_path = self.cfg.port
         if not port_path:
             raise ValueError("Serial port config is empty.")
-            
+
         real_port = os.path.realpath(port_path)
         tty_name = os.path.basename(real_port)
-        
+
         sys_class_path = f"/sys/class/tty/{tty_name}/device"
         if not os.path.exists(sys_class_path):
             raise FileNotFoundError(f"Sysfs directory not found for tty device: {sys_class_path}")
-            
+
         real_device_dir = os.path.realpath(sys_class_path)
-        
+
         curr = real_device_dir
         busnum, devnum = None, None
         while curr and curr != "/":
@@ -461,24 +474,24 @@ class EphemeralSerialClient:
                 except Exception as e:
                     raise ValueError(f"Failed to read busnum/devnum from sysfs: {e}") from e
             curr = os.path.dirname(curr)
-            
+
         if not busnum or not devnum:
             raise ValueError(f"Could not find busnum/devnum in sysfs hierarchy for: {real_device_dir}")
-            
+
         try:
             bus_int = int(busnum)
             dev_int = int(devnum)
         except ValueError as e:
             raise ValueError(f"Invalid busnum ({busnum}) or devnum ({devnum}) found in sysfs.") from e
-            
+
         return f"/dev/bus/usb/{bus_int:03d}/{dev_int:03d}"
 
     def reset_hardware(self) -> None:
         """Performs a programmatic driver-level reset on the underlying USB-to-serial device.
-        
+
         Disconnects the port if active, executes a USBDEVFS_RESET ioctl, waits 1.0s
         for the OS to re-detect the hardware, and reconnects if it was previously active.
-        
+
         Raises:
             OSError: If the platform is not Linux.
             PermissionError: If the user lacks write permissions to the raw USB device node.
@@ -487,19 +500,19 @@ class EphemeralSerialClient:
         import sys
         if not sys.platform.startswith("linux"):
             raise OSError("USB driver-level reset is only supported on Linux.")
-            
+
         was_connected = self.is_connected
         if was_connected:
             logger.info("disconnecting_before_usb_reset", port=self.cfg.port)
             self.disconnect()
-            
+
         usb_path = self._resolve_usb_device_path()
         logger.info("performing_usb_driver_level_reset", usb_path=usb_path, port=self.cfg.port)
-        
+
         import fcntl
         # USBDEVFS_RESET is _IO('U', 20) -> 0x5514 -> 21780
         USBDEVFS_RESET = 21780
-        
+
         try:
             with open(usb_path, "w+b") as f:
                 fcntl.ioctl(f.fileno(), USBDEVFS_RESET, 0)
@@ -515,10 +528,10 @@ class EphemeralSerialClient:
         except Exception as e:
             logger.error("usb_reset_failed", error=str(e))
             raise
-            
+
         logger.info("usb_reset_complete_waiting_for_re_enumeration", delay_s=1.0)
         time.sleep(1.0)
-        
+
         if was_connected:
             logger.info("reconnecting_after_usb_reset", port=self.cfg.port)
             self.connect()

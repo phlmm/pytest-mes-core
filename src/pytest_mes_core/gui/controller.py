@@ -1,55 +1,74 @@
 import asyncio
 import os
 import signal
+import sys
 from typing import Optional
+
 
 class MesTestController:
     """Agnostic controller managing the pytest subprocess and telemetry queues."""
-    
+
     _instance = None
-    
+
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super(MesTestController, cls).__new__(cls)
             cls._instance.process = None
             cls._instance.is_running = False
             cls._instance.log_subscribers = []
+            cls._instance._stdout_task = None
+            cls._instance._wait_task = None
+            cls._instance._lock = None
+            cls._instance._lock_loop = None
         return cls._instance
 
     def __init__(self):
         # State initialized in __new__ to enforce Singleton
         pass
 
-    async def start_test(self, project_path: str, operator_id: str, env_config: Optional[str] = None):
-        if self.is_running:
-            raise RuntimeError("A test is already running.")
-        
-        cmd = ["pytest", project_path, "-p", "mes_core", f"--operator-id={operator_id}"]
-        if env_config:
-            cmd.append(f"--env-config={env_config}")
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
 
-        try:
-            self.process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT
-            )
-            self.is_running = True
-            
-            asyncio.create_task(self._read_stdout())
-            asyncio.create_task(self._wait_for_process())
-            
-            return self.process.pid
-        except Exception as e:
-            self.is_running = False
-            raise RuntimeError(f"Failed to start test: {e}")
+    async def start_test(self, project_path: str, operator_id: str, env_config: Optional[str] = None):
+        async with self._get_lock():
+            if self.is_running:
+                raise RuntimeError("A test is already running.")
+
+            cmd = [sys.executable, "-m", "pytest", project_path, "-p", "mes_core", f"--operator-id={operator_id}"]
+            if env_config:
+                cmd.append(f"--env-config={env_config}")
+
+            try:
+                self.process = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                self.is_running = True
+
+                self._stdout_task = asyncio.create_task(self._read_stdout())
+                self._wait_task = asyncio.create_task(self._wait_for_process())
+
+                return self.process.pid
+            except Exception as e:
+                self.is_running = False
+                self.process = None
+                raise RuntimeError(f"Failed to start test: {e}")
 
     async def stop_test(self):
         if not self.is_running or not self.process:
             return False
-        
+
         try:
-            os.kill(self.process.pid, signal.SIGTERM)
+            try:
+                os.killpg(self.process.pid, signal.SIGTERM)
+            except (ProcessLookupError, OSError):
+                os.kill(self.process.pid, signal.SIGTERM)
             return True
         except ProcessLookupError:
             self.is_running = False
@@ -57,7 +76,7 @@ class MesTestController:
             return False
 
     def subscribe_telemetry(self) -> asyncio.Queue:
-        queue = asyncio.Queue()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
         self.log_subscribers.append(queue)
         return queue
 
@@ -66,23 +85,36 @@ class MesTestController:
             self.log_subscribers.remove(queue)
 
     async def _read_stdout(self):
-        if not self.process or not self.process.stdout:
+        proc = self.process
+        if not proc or not proc.stdout:
             return
-        
-        while self.is_running:
-            line = await self.process.stdout.readline()
+
+        while True:
+            line = await proc.stdout.readline()
             if not line:
                 break
-            
-            line_str = line.decode('utf-8').rstrip()
-            for queue in self.log_subscribers:
+
+            line_str = line.decode('utf-8', errors='replace').rstrip()
+            for queue in list(self.log_subscribers):
                 try:
                     queue.put_nowait(line_str)
                 except asyncio.QueueFull:
-                    pass
+                    try:
+                        queue.get_nowait()
+                        queue.put_nowait(line_str)
+                    except Exception:
+                        pass
 
     async def _wait_for_process(self):
-        if self.process:
-            await self.process.wait()
+        proc = self.process
+        if not proc:
+            return
+        try:
+            await proc.wait()
+            if self._stdout_task:
+                await self._stdout_task
+                self._stdout_task = None
+        finally:
             self.is_running = False
             self.process = None
+            self._wait_task = None

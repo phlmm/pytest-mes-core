@@ -1,10 +1,13 @@
-import structlog
-import pytest
-import logging
 import threading
-from typing import Optional, Tuple, Type
+from typing import Any, Optional, Tuple, Type
+
+import pytest
+import structlog
+
 from pytest_mes_core.manifest import HardwareManifest, ManifestScraper
+from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine
 from pytest_mes_core.telemetry import TelemetryExporter
+
 logger = structlog.get_logger('mes_core.plugins.manifest')
 _manifest_lock = threading.Lock()
 _cached_manifest: Optional[HardwareManifest] = None
@@ -29,7 +32,7 @@ def dut_manifest_scraper() -> Tuple[Type[ManifestScraper], Type[HardwareManifest
     return (ManifestScraper, HardwareManifest)
 
 @pytest.fixture(scope='function')
-def dut_manifest(dut_transport, dut_state_machine, dut_manifest_scraper: Tuple[Type[ManifestScraper], Type[HardwareManifest]], telemetry_sink: Optional[TelemetryExporter]) -> HardwareManifest:
+def dut_manifest(dut_transport: Any, dut_state_machine: Optional[EmbeddedLinuxStateMachine], dut_manifest_scraper: Tuple[Type[ManifestScraper], Type[HardwareManifest]], telemetry_sink: Optional[TelemetryExporter]) -> HardwareManifest:
     """
     Provides the indisputable hardware manifest of the active DUT.
     Automatically caches the result per-session to save boot time, and securely
@@ -47,17 +50,25 @@ def dut_manifest(dut_transport, dut_state_machine, dut_manifest_scraper: Tuple[T
     with _manifest_lock:
         if _cached_manifest:
             return _cached_manifest
+        if dut_state_machine is not None:
+            fsm_state = dut_state_machine.state.name if hasattr(dut_state_machine.state, 'name') else str(dut_state_machine.state)
+            if fsm_state != 'OS_USERLAND':
+                logger.warning('[Manifest] Skipping manifest scrape because FSM state is %s.', fsm_state)
+                _, manifest_cls = dut_manifest_scraper
+                return manifest_cls()
         if not dut_transport.is_connected:
             logger.warning('[Manifest] Cannot scrape manifest: DUT is not physically connected or booted.')
-            scraper_cls, manifest_cls = dut_manifest_scraper
+            _, manifest_cls = dut_manifest_scraper
             return manifest_cls()
         scraper_cls, _ = dut_manifest_scraper
         scraper = scraper_cls(dut_transport)
         _cached_manifest = scraper.harvest()
+        if dut_state_machine is not None:
+            dut_state_machine.context.manifest = _cached_manifest
         if telemetry_sink and telemetry_sink.context:
             telemetry_sink.context.dut_serial = _cached_manifest.serial_number
             hw_dict = _cached_manifest.model_dump()
-            # Strip software_manifest — it lives in its own section of the report.
+            # Strip software_manifest -- it lives in its own section of the report.
             # Leaving it in dut_manifest would cause it to render inside the
             # Hardware Manifest (Station BOM) table.
             hw_dict.pop('software_manifest', None)

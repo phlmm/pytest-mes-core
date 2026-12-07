@@ -1,6 +1,8 @@
 from enum import Enum
 from typing import Dict, Literal, Optional
+
 from pydantic import BaseModel, Field, SecretStr
+
 
 class TimeDaemonType(str, Enum):
     CHRONY = "chrony"
@@ -53,6 +55,7 @@ class StateMachineConfig(BaseHardwareConfig):
 
     cold_boot_timeout_s: float = Field(default=60.0)
     autoboot_enabled: bool = Field(default=True)
+    target_voltage: float = Field(default=5.0)
 
     gpio_reset_pin: Optional[str] = Field(default=None, description="GPIO pin name for the DUT hardware RESET line.")
     gpio_recovery_pin: Optional[str] = Field(default="RECOVERY_BTN", description="GPIO pin name asserting the recovery strap.")
@@ -74,11 +77,11 @@ class MqttBearerOverrideConfig(BaseModel):
     via the ``mqtt_bearer_ctrl`` fixture.
 
     Values:
-        "auto" — firmware selects the highest-priority ready bearer
+        "auto" -- firmware selects the highest-priority ready bearer
                  (ETH > WiFi > LTE).
-        "eth"  — force Ethernet bearer.
-        "wifi" — force WiFi bearer (not yet implemented).
-        "lte"  — force Quectel LTE modem bearer.
+        "eth"  -- force Ethernet bearer.
+        "wifi" -- force WiFi bearer (not yet implemented).
+        "lte"  -- force Quectel LTE modem bearer.
     """
     mode: Literal["auto", "eth", "wifi", "lte"] = Field(default="auto")
     sim_installed: bool = Field(

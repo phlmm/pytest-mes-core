@@ -1,6 +1,8 @@
 import os
+
 from pytest_mes_core.config.protocols import HostMqttConfig
-from pytest_mes_core.plugins.hardware import _mosquitto_broker_cmd, _amqtt_broker_cmd
+from pytest_mes_core.plugins.hardware import _amqtt_broker_cmd, _mosquitto_broker_cmd
+
 
 def _make_cfg(**overrides):
     defaults = dict(broker_ip='127.0.0.1', port=18830)

@@ -1,11 +1,12 @@
-import structlog
 import time
-import anyio
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
-from pytest_mes_core.protocols import ValidatorResult
+from typing import Any, Dict
+
+import structlog
+
 from pytest_mes_core.config import GpioEdgeConfig, GpioLedConfig, GpioLoopbackConfig
+from pytest_mes_core.protocols import ValidatorResult
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.gpio')
 
 class GpioEdgeValidator:
@@ -74,7 +75,7 @@ class GpioLedActuator:
     @staticmethod
     def set_output(dut: DutTransport, cfg: GpioLedConfig, state: bool) -> None:
         """Drives a GPIO line high or low.
-        
+
         Uses background mode to hold the line state after the command exits.
 
         Args:
@@ -84,7 +85,7 @@ class GpioLedActuator:
         """
         val = 1 if state else 0
         logger.debug('driving_line_to_val_background_mode', gpiochip=cfg.gpiochip, line=cfg.line, val=val)
-        cmd = f'gpioset --mode=wait gpiochip{cfg.gpiochip} {cfg.line}={val} >/dev/null 2>&1 &'
+        cmd = f'gpioset --mode=signal gpiochip{cfg.gpiochip} {cfg.line}={val} >/dev/null 2>&1 &'
         try:
             dut.safe_run(cmd, timeout_s=2.0)
         except TransportConnectionError:
@@ -124,7 +125,7 @@ class GpioLoopbackValidator:
         logger.info('testing_tx_tx_gpiochip_tx_line_rx_rx_gpiochip_rx_line_state_tx_val', tx_gpiochip=cfg.tx_gpiochip, tx_line=cfg.tx_line, rx_gpiochip=cfg.rx_gpiochip, rx_line=cfg.rx_line, tx_val=tx_val)
         pid_file = f'/tmp/mes_gpioset_{cfg.tx_gpiochip}_{cfg.tx_line}.pid'
         context_data: Dict[str, Any] = {'tx_val': tx_val}
-        tx_cmd = f'gpioset --mode=wait gpiochip{cfg.tx_gpiochip} {cfg.tx_line}={tx_val} >/dev/null 2>&1 & echo $! > {pid_file}'
+        tx_cmd = f'gpioset --mode=signal gpiochip{cfg.tx_gpiochip} {cfg.tx_line}={tx_val} >/dev/null 2>&1 & echo $! > {pid_file}'
         try:
             logger.debug('driving_tx_line_to_tx_val', tx_val=tx_val)
             dut.safe_run(tx_cmd, timeout_s=3.0)

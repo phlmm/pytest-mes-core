@@ -12,9 +12,8 @@ import re
 # ---------------------------------------------------------------------------
 # ANSI Control Sequence stripping
 # ---------------------------------------------------------------------------
-#: Matches ANSI/VT100 escape sequences (colour, cursor movement, erase, etc.).
-#: Used on raw bytes from the UART RX daemon before pattern matching.
-ANSI_ESCAPE_B: re.Pattern[bytes] = re.compile(rb'\x1b\[[0-9;]*[a-zA-Z]')
+#: Matches ANSI/VT100 and DEC private-mode escape sequences on raw bytes.
+ANSI_ESCAPE_B: re.Pattern[bytes] = re.compile(rb'\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
 # ---------------------------------------------------------------------------
 # Kernel / Secure Boot panic patterns

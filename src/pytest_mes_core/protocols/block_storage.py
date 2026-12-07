@@ -1,11 +1,12 @@
-import anyio
-import structlog
 import re
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+from typing import Any, Dict
+
+import structlog
+
 from pytest_mes_core.protocols import ValidatorResult
 from pytest_mes_core.protocols.base import collect_soc_health
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.block_storage')
 
 class BlockDeviceValidator:
@@ -32,7 +33,7 @@ class BlockDeviceValidator:
             min_write_mbps: The minimum required write speed in MB/s.
 
         Returns:
-            ValidatorResult: Contains the pass/fail outcome, write speed metrics, and 
+            ValidatorResult: Contains the pass/fail outcome, write speed metrics, and
                 any captured I/O fault traces from dmesg if the write failed.
         """
         test_file = f'{mount_point}/.mes_eol_speed_test.bin'

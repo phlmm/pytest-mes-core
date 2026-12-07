@@ -1,7 +1,7 @@
-import structlog
 import time
-import logging
 from typing import List
+
+import structlog
 
 try:
     import gpiod
@@ -11,6 +11,7 @@ except ImportError:
     gpiod = None
 from pytest_mes_core.config import BootstrapConfig
 from pytest_mes_core.provisioning.base import ProvisioningError
+
 logger = structlog.get_logger('mes_core.provisioning.bootstrap')
 
 class HardwareBootstrapper:

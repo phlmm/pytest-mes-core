@@ -1,15 +1,12 @@
-import pytest
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from pytest_mes_core.host_adapters.microchip import HostPickitAdapter
-from pytest_mes_core.provisioning.microchip import MicrochipIpeProvisioner
 from pytest_mes_core.provisioning.base import (
-    ProvisioningError,
-    ImageVerificationError,
     SiliconLockError,
 )
-from pytest_mes_core.utils.process import ProcessExecutionError, ProcessTimeoutError
+from pytest_mes_core.provisioning.microchip import MicrochipIpeProvisioner
 
 
 @pytest.fixture

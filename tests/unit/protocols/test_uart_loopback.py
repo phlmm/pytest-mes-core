@@ -1,7 +1,10 @@
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, call
+
 from pytest_mes_core.protocols.uart_loopback import UartTopologyValidator
 from pytest_mes_core.transports.base import CommandResult
+
 
 @pytest.fixture
 def mock_dut():
@@ -44,8 +47,10 @@ def test_fire_and_reap_host_to_dut_success(mock_dut, host_adapters):
     res = validator._fire_and_reap('host:ttyUSB0', ['dut:/dev/ttyS2'], b'TEST', 1.0)
     assert res is True
     host_adapters['ttyUSB0'].send.assert_called_once_with(b'TEST')
-    mock_dut.safe_run.assert_any_call('killall -9 cat')
-    mock_dut.safe_run.assert_any_call('rm -f /tmp/uart_rx_dev_ttyS2.log')
+    mock_dut.safe_run.assert_any_call(
+        'if [ -f /tmp/uart_rx_dev_ttyS2.pid ]; then kill -9 $(cat /tmp/uart_rx_dev_ttyS2.pid) 2>/dev/null || true; fi'
+    )
+    mock_dut.safe_run.assert_any_call('rm -f /tmp/uart_rx_dev_ttyS2.log /tmp/uart_rx_dev_ttyS2.pid')
     mock_dut.safe_run.assert_any_call('hexdump -v -e \'/1 "%02X"\' /tmp/uart_rx_dev_ttyS2.log')
 
 def test_fire_and_reap_host_to_dut_fail(mock_dut, host_adapters):

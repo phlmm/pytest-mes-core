@@ -15,19 +15,6 @@ Guarantees test suites never crash due to network database outages.
 # ==========================================
 # STRICT PUBLIC API BOUNDARY
 # ==========================================
-from .base import (
-    StationContext,
-    TestRecord,
-    TelemetryExporter,
-    TelemetryError,
-    TelemetryDeliveryError,
-    TelemetrySerializationError
-)
-from .jsonl_exporter import JsonlTelemetryExporter
-from .receipt_exporter import OperatorReceiptExporter
-from .markdown_exporter import DeveloperMarkdownExporter
-from .composite import CompositeTelemetryExporter
-
 # Backward-compat re-export: this module used to define its own dataclass-ABC
 # `HardwareManifest`/`ComponentIdentity` pair, shadowing the canonical
 # pydantic `HardwareManifest` in `pytest_mes_core.manifest` (the one actually
@@ -36,6 +23,19 @@ from .composite import CompositeTelemetryExporter
 # removed; this re-export keeps `from pytest_mes_core.telemetry import
 # HardwareManifest` working for anyone who had it.
 from pytest_mes_core.manifest import HardwareManifest
+
+from .base import (
+    StationContext,
+    TelemetryDeliveryError,
+    TelemetryError,
+    TelemetryExporter,
+    TelemetrySerializationError,
+    TestRecord,
+)
+from .composite import CompositeTelemetryExporter
+from .jsonl_exporter import JsonlTelemetryExporter
+from .markdown_exporter import DeveloperMarkdownExporter
+from .receipt_exporter import OperatorReceiptExporter
 
 __all__ = [
     # Contracts & Data

@@ -1,10 +1,12 @@
+import codecs
+import logging
+import os
+import subprocess
 import sys
 import time
-import json
-import logging
-import subprocess
 from pathlib import Path
 from typing import List, Optional, Union
+
 
 class ProcessExecutionError(Exception):
     pass
@@ -53,43 +55,64 @@ class LiveProcess:
         else:
             self.logger.debug(f'[OS] Executing: {self.cmd_str}')
         t0 = time.perf_counter()
-        proc = subprocess.Popen(
-            self.cmd,
-            cwd=str(self.cwd) if self.cwd else None,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1
-        )
-        _stdout_chunks: list = []
+        proc: Optional[subprocess.Popen[bytes]] = None
+        _stdout_chunks: list[str] = []
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+
+        def _drain_fd(fd: int) -> bool:
+            """Read all currently available bytes from *fd*. Returns True if EOF reached."""
+            while True:
+                try:
+                    raw = os.read(fd, 4096)
+                except BlockingIOError:
+                    return False
+                if not raw:
+                    return True
+                text = decoder.decode(raw, final=False)
+                if text:
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+                    _stdout_chunks.append(text)
+
         try:
-            import os
-            os.set_blocking(proc.stdout.fileno(), False)
+            proc = subprocess.Popen(
+                self.cmd,
+                cwd=str(self.cwd) if self.cwd else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=False,
+                bufsize=0,
+            )
+            assert proc.stdout is not None
+            fd = proc.stdout.fileno()
+            os.set_blocking(fd, False)
             while True:
                 if time.perf_counter() - t0 > self.timeout_s:
                     raise subprocess.TimeoutExpired(self.cmd, self.timeout_s)
-                chunk = proc.stdout.read(16)
-                if not chunk:
-                    if proc.poll() is not None:
-                        break
-                    time.sleep(0.005)
-                    continue
-                sys.stdout.write(chunk)
+                eof = _drain_fd(fd)
+                if proc.poll() is not None:
+                    if not eof:
+                        _drain_fd(fd)
+                    break
+                time.sleep(0.005)
+            tail = decoder.decode(b'', final=True)
+            if tail:
+                sys.stdout.write(tail)
                 sys.stdout.flush()
-                _stdout_chunks.append(chunk)
+                _stdout_chunks.append(tail)
             proc.wait(timeout=self.timeout_s)
             self.returncode = proc.returncode
         except subprocess.TimeoutExpired:
             self.logger.critical(f'\n[OS] FATAL: Process hung for >{self.timeout_s}s! Executing hard kill.')
-            proc.kill()
-            proc.wait()
+            if proc is not None:
+                proc.kill()
+                proc.wait()
             self.returncode = -1
             raise ProcessTimeoutError(f'Command timed out: {self.cmd_str}')
         except KeyboardInterrupt:
-            # Ctrl+C: kill the child immediately so it doesn't become an orphan,
-            # then let the finally block run before propagating the interrupt.
-            proc.kill()
-            proc.wait()
+            if proc is not None:
+                proc.kill()
+                proc.wait()
             self.returncode = -1
             raise
         except Exception as e:
@@ -97,9 +120,15 @@ class LiveProcess:
             self.returncode = -2
             raise ProcessExecutionError(f'Process execution failed: {e}')
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
             self.stdout = ''.join(_stdout_chunks)
             self.duration_s = round(time.perf_counter() - t0, 3)
             self.executed = True

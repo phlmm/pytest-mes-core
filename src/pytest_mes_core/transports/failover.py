@@ -1,8 +1,11 @@
-import structlog
+import socket
 import threading
-from functools import partial
 from typing import Any
-from pytest_mes_core.transports.base import DutTransport, CommandResult, TransportConnectionError
+
+import structlog
+
+from pytest_mes_core.transports.base import CommandResult, DutTransport, TransportConnectionError
+
 logger = structlog.get_logger('mes_core.transports.failover')
 
 class FailoverTransport(DutTransport):
@@ -29,7 +32,7 @@ class FailoverTransport(DutTransport):
 
     def _probe_primary_recovery(self) -> None:
         """Background thread that periodically checks if the primary transport has recovered.
-        
+
         If the primary transport reconnects successfully, this automatically fails back
         to the high-speed link.
         """
@@ -37,18 +40,37 @@ class FailoverTransport(DutTransport):
             if self.is_failed_over:
                 try:
                     if not self.primary.is_connected:
+                        cfg = getattr(self.primary, 'cfg', None)
+                        ip = getattr(cfg, 'ip_address', None)
+                        port = getattr(cfg, 'port', None)
+                        if isinstance(ip, str) and isinstance(port, int):
+                            with socket.create_connection((ip, port), timeout=0.5):
+                                pass
+                        if self._stop_recovery.is_set():
+                            break
                         self.primary.connect()
+                        if self._stop_recovery.is_set():
+                            try:
+                                self.primary.disconnect()
+                            except Exception:
+                                pass
+                            break
                     res = self.primary.safe_run('echo MES_PING', timeout_s=2.0)
                     if res.ok and 'MES_PING' in res.stdout:
                         logger.info('[Router] HIGH-SPEED RECOVERY: Primary transport recovered! Failing-back.')
                         self.is_failed_over = False
+                    else:
+                        self.primary.disconnect()
                 except Exception:
-                    pass
+                    try:
+                        self.primary.disconnect()
+                    except Exception:
+                        pass
             self._stop_recovery.wait(timeout=5.0)
 
     def _on_panic(self) -> None:
         """Callback triggered by the watchdog when an asynchronous kernel panic is detected.
-        
+
         Actively severs the primary SSH connection to force an immediate failover to the
         serial console for forensic extraction.
         """
@@ -140,6 +162,9 @@ class FailoverTransport(DutTransport):
         if self.is_failed_over:
             logger.debug('[Router] Routing via Fallback Transport...')
             return self.fallback.safe_run(cmd, timeout_s, check_exit_code, auto_retry, **kwargs)
+        if not self.primary.is_connected and self.fallback.is_connected and 'expected_prompt' in kwargs:
+            return self.fallback.safe_run(cmd, timeout_s, check_exit_code, auto_retry, **kwargs)
+        log_cmd = '********' if kwargs.get('sensitive') else cmd
         try:
             return self.primary.safe_run(cmd, timeout_s, check_exit_code, auto_retry, **kwargs)
         except TransportConnectionError as e:
@@ -151,10 +176,10 @@ class FailoverTransport(DutTransport):
             logger.debug('[Router] Transmitting wake-up pulse to fallback console...')
             self.fallback.safe_run('\n', timeout_s=1.0, check_exit_code=False)
             if auto_retry:
-                logger.info('hardware_failover_successful_retrying_idempotent_command_cmd', cmd=cmd)
+                logger.info('hardware_failover_successful_retrying_idempotent_command_cmd', cmd=log_cmd)
                 return self.fallback.safe_run(cmd, timeout_s, check_exit_code, auto_retry, **kwargs)
             else:
-                logger.warning('failover_successful_but_command_cmd_lacks_auto_retry_true_escalating_failure_to_fsm', cmd=cmd)
+                logger.warning('failover_successful_but_command_cmd_lacks_auto_retry_true_escalating_failure_to_fsm', cmd=log_cmd)
                 raise
 
 
@@ -164,13 +189,13 @@ class FailoverTransport(DutTransport):
     # These methods provide immortal access to the Fallback Transport (UART)
     # regardless of the Primary Transport's (SSH) current state.
 
-    def subscribe(self, maxsize: int = 1024):
+    def subscribe(self, maxsize: int = 0) -> Any:
         """Pass-through to Fallback Transport's Pub/Sub subscribe."""
         if hasattr(self.fallback, 'subscribe'):
             return self.fallback.subscribe(maxsize)
         raise NotImplementedError("Fallback transport does not support subscribe().")
 
-    def unsubscribe(self, q) -> None:
+    def unsubscribe(self, q: Any) -> None:
         """Pass-through to Fallback Transport's Pub/Sub unsubscribe."""
         if hasattr(self.fallback, 'unsubscribe'):
             return self.fallback.unsubscribe(q)
@@ -183,10 +208,10 @@ class FailoverTransport(DutTransport):
         raise NotImplementedError("Fallback transport does not support expect().")
 
 
-    def write_line(self, cmd: str, sensitive: bool = False) -> None:
+    def write_line(self, line: str, sensitive: bool = False) -> None:
         """Pass-through to Fallback Transport's write_line()."""
         if hasattr(self.fallback, 'write_line'):
-            return self.fallback.write_line(cmd, sensitive=sensitive)
+            return self.fallback.write_line(line, sensitive=sensitive)
         raise NotImplementedError("Fallback transport does not support write_line().")
 
     def raw_write(self, data: bytes) -> None:
@@ -232,12 +257,12 @@ class FailoverTransport(DutTransport):
 
 
 
-    def read_clean_stream(self):
+    def read_clean_stream(self) -> Any:
         """Pass-through to Fallback Transport's read_clean_stream().
 
         .. deprecated::
             Use :class:`UartEventStream` instead.
-            ``read_clean_stream()`` bypasses the pub/sub multiplexer — concurrent
+            ``read_clean_stream()`` bypasses the pub/sub multiplexer -- concurrent
             consumers miss all bytes consumed here, and events are not dispatched
             to the EventBus.
         """

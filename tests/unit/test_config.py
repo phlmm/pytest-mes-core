@@ -1,6 +1,15 @@
 import pytest
-from pydantic import ValidationError, TypeAdapter
-from pytest_mes_core.config import PsuVendorConfig, RigolPsuConfig, KeysightPsuConfig, StateMachineConfig, HostSerialConfig, HostMqttConfig
+from pydantic import TypeAdapter, ValidationError
+
+from pytest_mes_core.config import (
+    HostMqttConfig,
+    HostSerialConfig,
+    KeysightPsuConfig,
+    PsuVendorConfig,
+    RigolPsuConfig,
+    StateMachineConfig,
+)
+
 
 def test_psu_discriminated_union_routing():
     """Proves Pydantic dynamically routes vendor configs based strictly on the 'vendor' string."""

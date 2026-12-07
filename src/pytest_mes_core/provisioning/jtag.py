@@ -1,9 +1,16 @@
-import structlog
-import time
 import socket
-import logging
+import time
 from pathlib import Path
-from pytest_mes_core.provisioning.base import BaseProvisioner, ProvisioningError, SiliconLockError, ImageVerificationError
+
+import structlog
+
+from pytest_mes_core.provisioning.base import (
+    BaseProvisioner,
+    ImageVerificationError,
+    ProvisioningError,
+    SiliconLockError,
+)
+
 logger = structlog.get_logger('mes_core.provisioning.jtag')
 
 class OpenOcdRpcProvisioner(BaseProvisioner):
@@ -34,7 +41,8 @@ class OpenOcdRpcProvisioner(BaseProvisioner):
             raise ProvisioningError(err_msg)
         logger.info('initiating_rpc_flash_of_name_on_port_rpc_port', name=image_path.name, rpc_port=self.rpc_port)
         safe_path = str(image_path.resolve()).replace('\\', '/')
-        commands = ['reset halt', f'program {safe_path} verify reset', 'exit']
+        program_target = f'{{{safe_path}}}' if ' ' in safe_path else safe_path
+        commands = ['reset halt', f'program {program_target} verify reset', 'exit']
         full_output = ''
         t0 = time.perf_counter()
         try:
@@ -76,6 +84,10 @@ class OpenOcdRpcProvisioner(BaseProvisioner):
             err_msg = f'Connection refused on port {self.rpc_port}. Is the OpenOCD daemon running?'
             logger.critical('fatal_err_msg', err_msg=err_msg)
             raise ProvisioningError(err_msg)
+        except OSError as e:
+            err_msg = f'JTAG RPC socket error on port {self.rpc_port}: {e}'
+            logger.critical('fatal_err_msg', err_msg=err_msg)
+            raise ProvisioningError(err_msg) from e
         return True
 
 

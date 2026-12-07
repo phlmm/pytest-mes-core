@@ -1,12 +1,13 @@
-import anyio
-import functools
 from unittest.mock import patch
+
 import pytest
+
 from pytest_mes_core.protocols.base import ValidatorResult
 from pytest_mes_core.telemetry.base import StationContext, TestRecord
 from pytest_mes_core.telemetry.composite import CompositeTelemetryExporter
 from pytest_mes_core.telemetry.jsonl_exporter import JsonlTelemetryExporter
 from pytest_mes_core.telemetry.post_mortem import JtagCrashDumper
+
 
 def _make_context(**overrides):
     kwargs = dict(jig_id='JIG-1', operator_id='OP-1')

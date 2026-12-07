@@ -1,9 +1,10 @@
-import functools
-import structlog
 import time
-import logging
-from typing import Generator, Any, AsyncGenerator
-from pytest_mes_core.instruments.power_supplies import ScpiPowerSupply, InstrumentError
+from typing import Any, Generator
+
+import structlog
+
+from pytest_mes_core.instruments.power_supplies import InstrumentError, ScpiPowerSupply
+
 logger = structlog.get_logger('mes_core.instruments.shmoo')
 
 class LiveVoltageSweeper:
@@ -28,8 +29,13 @@ class LiveVoltageSweeper:
         self.psu.set_voltage(self.nominal_v)
         self.psu.enable_output()
         self._is_active = True
-        logger.debug('allowing_2_0s_for_dut_to_boot_and_decouple_capacitors')
-        time.sleep(2.0)
+        try:
+            logger.debug('allowing_2_0s_for_dut_to_boot_and_decouple_capacitors')
+            time.sleep(2.0)
+        except BaseException:
+            self.psu.disable_output()
+            self._is_active = False
+            raise
         return self
 
     def sweep(self, v_start: float, v_end: float, step_v: float, settling_time_s: float=0.5) -> Generator[float, None, None]:
@@ -40,6 +46,8 @@ class LiveVoltageSweeper:
         """
         if not self._is_active:
             raise InstrumentError('FATAL: Cannot sweep. PSU output is not actively energized.')
+        if step_v == 0:
+            raise ValueError('step_v must be non-zero.')
         direction = 1 if v_end >= v_start else -1
         step_v = abs(step_v) * direction
         logger.info('executing_parametric_sweep_v_start_v_v_end_v_step_step_v_v', v_start=v_start, v_end=v_end, step_v=step_v)
@@ -64,6 +72,10 @@ class LiveVoltageSweeper:
         else:
             logger.info('[Shmoo] Sweep completed successfully without crashing the DUT.')
         logger.info('[Shmoo] Discharging power supply...')
-        self.psu.set_voltage(0.0)
-        self.psu.disable_output()
-        self._is_active = False
+        try:
+            self.psu.set_voltage(0.0)
+        finally:
+            try:
+                self.psu.disable_output()
+            finally:
+                self._is_active = False

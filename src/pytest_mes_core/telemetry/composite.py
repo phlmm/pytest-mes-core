@@ -1,7 +1,9 @@
-import structlog
-import logging
 from typing import List, Optional
-from pytest_mes_core.telemetry.base import StationContext, TestRecord, TelemetryExporter, TelemetryDeliveryError
+
+import structlog
+
+from pytest_mes_core.telemetry.base import StationContext, TelemetryDeliveryError, TelemetryExporter, TestRecord
+
 logger = structlog.get_logger('mes_core.telemetry.composite')
 
 class CompositeTelemetryExporter:

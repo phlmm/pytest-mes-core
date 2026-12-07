@@ -1,8 +1,9 @@
-import pytest
 import time
-from unittest.mock import MagicMock, MagicMock
+from unittest.mock import MagicMock
+
 from pytest_mes_core.telemetry.profiler import HardwareProfiler
 from pytest_mes_core.transports.base import CommandResult
+
 
 def test_async_hardware_profiler():
     dut = MagicMock()

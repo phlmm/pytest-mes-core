@@ -1,11 +1,14 @@
-import structlog
 import os
+import re
 import stat
-import logging
 import subprocess
 from pathlib import Path
-from pytest_mes_core.provisioning.base import BaseProvisioner, ProvisioningError, ImageVerificationError
-from pytest_mes_core.utils.process import LiveProcess, ProcessTimeoutError, ProcessExecutionError
+
+import structlog
+
+from pytest_mes_core.provisioning.base import BaseProvisioner, ProvisioningError
+from pytest_mes_core.utils.process import LiveProcess, ProcessExecutionError, ProcessTimeoutError
+
 logger = structlog.get_logger('mes_core.provisioning.block_device')
 
 class BmapBlockDeviceProvisioner(BaseProvisioner):
@@ -20,7 +23,7 @@ class BmapBlockDeviceProvisioner(BaseProvisioner):
 
     def _pre_flight_safety_check(self) -> None:
         """Mathematically verifies the target is a valid, unmounted block device.
-        
+
         Prevents catastrophic Host OS destruction by ensuring the device is unmounted
         and is a true block device, not a regular file system path.
 
@@ -40,26 +43,58 @@ class BmapBlockDeviceProvisioner(BaseProvisioner):
             logger.critical('fatal_err_msg', err_msg=err_msg)
             logger.critical('=' * 60)
             raise ProvisioningError(err_msg)
+        real_dev = os.path.realpath(self.host_block_device)
+        dev_candidates = tuple(dict.fromkeys((real_dev, self.host_block_device)))
+        protected_mounts = {'/', '/boot', '/boot/efi', '/home', '/usr', '/var'}
         try:
-            with open('/proc/mounts', 'r') as f:
-                mounts = f.read()
-                if self.host_block_device in mounts:
-                    logger.warning('host_block_device_is_currently_mounted_attempting_unmount', host_block_device=self.host_block_device)
-                    umount_cmd = f'umount {self.host_block_device}*'
-                    logger.debug('executing_umount_cmd', umount_cmd=umount_cmd)
+            def _matching_mounts() -> list[tuple[str, str]]:
+                matches: list[tuple[str, str]] = []
+                with open('/proc/mounts', 'r') as f:
+                    for line in f:
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            src, mnt = parts[0], parts[1]
+                            if any(
+                                src == dev or re.fullmatch(rf'{re.escape(dev)}(?:p?\d+|part\d+)', src)
+                                for dev in dev_candidates
+                            ):
+                                matches.append((src, mnt))
+                return matches
+
+            mounted = _matching_mounts()
+            if mounted:
+                for src, mnt in mounted:
+                    if mnt in protected_mounts:
+                        raise ProvisioningError(
+                            f"SECURITY TRIP: '{self.host_block_device}' ({src}) is mounted at system path '{mnt}'."
+                        )
+                logger.warning('host_block_device_is_currently_mounted_attempting_unmount', host_block_device=self.host_block_device)
+                for src, _mnt in mounted:
                     try:
-                        subprocess.run(umount_cmd, shell=True, stderr=subprocess.DEVNULL)
+                        subprocess.run(['umount', src], check=False, timeout=15, stderr=subprocess.DEVNULL)
                     except KeyboardInterrupt:
                         raise ProvisioningError('Unmount operation interrupted by operator (Ctrl+C).')
-                    with open('/proc/mounts', 'r') as f2:
-                        if self.host_block_device in f2.read():
-                            err_msg = f"Failed to unmount {self.host_block_device}. Device is busy (Check 'lsof')."
-                            logger.critical('fatal_err_msg', err_msg=err_msg)
-                            raise ProvisioningError(err_msg)
-                else:
-                    logger.debug('os_confirms_host_block_device_is_unmounted_and_free', host_block_device=self.host_block_device)
+                if _matching_mounts():
+                    err_msg = f"Failed to unmount {self.host_block_device}. Device is busy (Check 'lsof')."
+                    logger.critical('fatal_err_msg', err_msg=err_msg)
+                    raise ProvisioningError(err_msg)
+            else:
+                logger.debug('os_confirms_host_block_device_is_unmounted_and_free', host_block_device=self.host_block_device)
         except FileNotFoundError:
             logger.debug('[Provisioning] /proc/mounts not found. Assuming non-Linux Host OS.')
+
+        dev_name = Path(real_dev).name
+        sys_block_dir = Path('/sys/class/block') / dev_name
+        if sys_block_dir.exists():
+            holder_dirs = [sys_block_dir / 'holders']
+            for entry in sys_block_dir.iterdir():
+                if entry.name.startswith(dev_name) and (entry / 'holders').exists():
+                    holder_dirs.append(entry / 'holders')
+            for hdir in holder_dirs:
+                if hdir.exists() and any(hdir.iterdir()):
+                    raise ProvisioningError(
+                        f"SECURITY TRIP: '{self.host_block_device}' has active kernel holders at '{hdir}'."
+                    )
 
     def provision(self, image_path: Path) -> bool:
         """Flashes a raw block image to the physical media using bmaptool.
@@ -96,9 +131,9 @@ class BmapBlockDeviceProvisioner(BaseProvisioner):
                     raise ProvisioningError(f'bmaptool execution failed with code {process.returncode}.')
             try:
                 logger.info('\n[Provisioning] Flash successful. Forcing kernel sync to flush RAM buffers to silicon...')
-                subprocess.run(['sync'], check=True)
+                subprocess.run(['sync'], check=True, timeout=30)
                 logger.info('[Provisioning] Forcing kernel to rescan partition table geometry...')
-                subprocess.run(['partprobe', self.host_block_device], check=False)
+                subprocess.run(['partprobe', self.host_block_device], check=False, timeout=30)
             except KeyboardInterrupt:
                 raise ProvisioningError('Post-flash sync/partprobe interrupted by operator (Ctrl+C).')
             logger.info('image_successfully_provisioned_and_synced_in_duration_s_s', duration_s=process.duration_s)

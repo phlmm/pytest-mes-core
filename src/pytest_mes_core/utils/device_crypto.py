@@ -1,36 +1,11 @@
-from __future__ import annotations
 """
 pytest_mes_core.utils.device_crypto
 ====================================
 
 AES-128-CBC + HMAC-SHA256 envelope for encrypted MQTT payloads.
-
-Many MCU projects encrypt their MQTT telemetry to prevent spoofing on
-shared broker infrastructure.  This module provides a Python
-implementation that mirrors the typical embedded C pattern::
-
-    { "iv": "<base64>", "ciphertext": "<base64>", "hmac": "<base64>" }
-
-Usage::
-
-    from pytest_mes_core.utils.device_crypto import DeviceCrypto
-
-    # With a project-specific key
-    crypto = DeviceCrypto(key=bytes.fromhex("A1B2C3D4E5F67890123456789012ABCD"))
-
-    encrypted = crypto.encrypt("hello world")
-    plaintext = crypto.decrypt(encrypted)
-
-The key can be loaded from ``station_env.toml`` or passed directly.
-
-Only genuinely non-envelope input (invalid JSON, non-dict, or missing
-``iv``/``ciphertext``/``hmac`` keys) is passed through unchanged. A
-well-formed envelope that fails HMAC verification/decryption under both
-the primary and fallback keys is a tampered or corrupted message -- it
-raises :class:`DeviceCryptoError` instead of being silently returned as
-raw envelope JSON.
 """
 
+from __future__ import annotations
 
 import base64
 import json
@@ -63,6 +38,8 @@ class DeviceCrypto:
     def __init__(self, key: bytes, fallback_key: bytes | None = None) -> None:
         if len(key) != 16:
             raise ValueError(f"AES-128 key must be exactly 16 bytes, got {len(key)}")
+        if fallback_key is not None and len(fallback_key) != 16:
+            raise ValueError(f"AES-128 fallback key must be exactly 16 bytes, got {len(fallback_key)}")
         self._key = key
         self._fallback_key = fallback_key
 

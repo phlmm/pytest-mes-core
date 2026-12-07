@@ -1,11 +1,12 @@
-import functools
-import structlog
-import logging
+import shlex
 import time
-import anyio
-from typing import List, Dict
-from pytest_mes_core.transports import DutTransport
+from typing import Dict, List
+
+import structlog
+
 from pytest_mes_core.host_adapters import HostCanAdapter
+from pytest_mes_core.transports import DutTransport
+
 logger = structlog.get_logger('mes_core.protocols.can')
 
 class CanTopologyValidator:
@@ -66,16 +67,17 @@ class CanTopologyValidator:
                 self.host_adapters[iface].clear_rx_buffer()
             elif owner == 'dut':
                 log = f'/tmp/can_rx_{iface}.log'
-                self.dut.safe_run('killall -9 candump')
-                self.dut.safe_run(f'rm -f {log}')
-                self.dut.safe_run(f"setsid sh -c 'candump {iface} -n 1 > {log}' >/dev/null 2>&1 &")
+                pid_file = f'/tmp/can_rx_{iface}.pid'
+                self.dut.safe_run(f'if [ -f {pid_file} ]; then kill -9 $(cat {pid_file}) 2>/dev/null || true; fi')
+                self.dut.safe_run(f'rm -f {log} {pid_file}')
+                self.dut.safe_run(f"setsid sh -c 'candump {shlex.quote(iface)} -n 1 > {log}' >/dev/null 2>&1 & echo $! > {pid_file}")
         time.sleep(0.3)
         logger.debug('firing_tx_from_tx_node', tx_node=tx_node)
         tx_owner, tx_iface = tx_node.split(':')
         if tx_owner == 'host':
             self.host_adapters[tx_iface].send(can_id, payload)
         elif tx_owner == 'dut':
-            res = self.dut.safe_run(f'cansend {tx_iface} {linux_frame}')
+            res = self.dut.safe_run(f'cansend {shlex.quote(tx_iface)} {linux_frame}')
             if not res.ok:
                 logger.error('cansend_failed_on_tx_iface_stderr_stderr', tx_iface=tx_iface, stderr=res.stderr)
         all_passed = True
@@ -90,8 +92,11 @@ class CanTopologyValidator:
                     logger.info('rx_successfully_captured_linux_frame', rx=rx, linux_frame=linux_frame)
             elif owner == 'dut':
                 time.sleep(0.5)
-                self.dut.safe_run('killall -9 candump')
-                res = self.dut.safe_run(f'cat /tmp/can_rx_{iface}.log')
+                log = f'/tmp/can_rx_{iface}.log'
+                pid_file = f'/tmp/can_rx_{iface}.pid'
+                self.dut.safe_run(f'if [ -f {pid_file} ]; then kill -9 $(cat {pid_file}) 2>/dev/null || true; fi')
+                res = self.dut.safe_run(f'cat {log}')
+                self.dut.safe_run(f'rm -f {log} {pid_file}')
                 stdout_clean = res.stdout.strip()
                 if hex_data.upper() not in stdout_clean.replace(' ', '').upper() or f'{can_id:03X}' not in stdout_clean.upper():
                     logger.error('rx_failed_to_capture_linux_frame_from_tx_node_buffer_stdout_clean', rx=rx, linux_frame=linux_frame, tx_node=tx_node, stdout_clean=stdout_clean)

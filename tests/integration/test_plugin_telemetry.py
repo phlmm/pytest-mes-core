@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+
 def test_telemetry_atomic_flush_on_fatal_crash(pytester):
     # 1. Create a pristine, isolated factory BOM
     toml_path = pytester.makefile(".toml", """
@@ -37,7 +38,6 @@ def test_evse_high_voltage_crash(mes_record):
 
     import os
     import sys
-    from pathlib import Path
     workspace_root = str(Path(__file__).parent.parent.parent.absolute() / "src")
     os.environ["PYTHONPATH"] = workspace_root + os.pathsep + os.pathsep.join(sys.path)
 
@@ -106,7 +106,6 @@ def test_evse_requires_psu(mes_record):
 
     import os
     import sys
-    from pathlib import Path
     workspace_root = str(Path(__file__).parent.parent.parent.absolute() / "src")
     os.environ["PYTHONPATH"] = workspace_root + os.pathsep + os.pathsep.join(sys.path)
 

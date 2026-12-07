@@ -1,13 +1,15 @@
+from typing import Any, Dict, List
+
 import structlog
-import logging
-from typing import Dict, List, Any
-from pytest_mes_core.transports import DutTransport
+
 from pytest_mes_core.config import SysfsPollerConfig
+from pytest_mes_core.transports import DutTransport
+
 logger = structlog.get_logger('mes_core.protocols.sysfs')
 
 class BackgroundSysfsPoller:
     """Transport-Agnostic telemetry daemon.
-    
+
     Dynamically applies Host-Side Chunking if running over SSH,
     or standard end-of-test fetching if running over Serial.
     Protected against kernel driver lockups via POSIX timeouts.
@@ -34,7 +36,7 @@ class BackgroundSysfsPoller:
         self.dut.safe_run(f'rm -f {self.log_file} {self.pid_file}', hide=True)
         read_timeout = max(0.2, self.cfg.polling_interval_s * 0.5)
         logger.debug('enforcing_read_timeout_s_read_timeout_to_prevent_kernel_driver_lockups', read_timeout=read_timeout)
-        cat_commands = ' echo "||" '.join([f'timeout {read_timeout} cat {p} 2>/dev/null' for p in self._paths])
+        cat_commands = '; echo "||"; '.join([f'timeout {read_timeout} cat {p} 2>/dev/null' for p in self._paths])
         script = f'while true; do echo $({cat_commands}) >> {self.log_file}; sleep {self.cfg.polling_interval_s}; done'
         logger.debug('[Sysfs] Spawning bash daemon on DUT via nohup...')
         deploy_cmd = f"nohup sh -c '{script}' >/dev/null 2>&1 & echo $! > {self.pid_file}"
@@ -57,14 +59,20 @@ class BackgroundSysfsPoller:
             raw_lines = self._buffer.stop()
         else:
             logger.debug('extracting_file_log_file_from_dut_over_serial', log_file=self.log_file)
-            res = self.dut.safe_run(f'cat {self.log_file}', hide=True, warn=True)
-            if res.ok and res.stdout:
-                raw_lines = res.stdout.strip().split('\n')
+            try:
+                res = self.dut.safe_run(f'cat {self.log_file}', hide=True, warn=True)
+                if res.ok and res.stdout:
+                    raw_lines = res.stdout.strip().split('\n')
+            except Exception as e:
+                logger.debug('sysfs_log_fetch_failed', error=str(e))
         logger.info('successfully_extracted_val_telemetry_samples_from_dut', val=len(raw_lines))
         logger.debug('zero_leakage_terminating_pid_in_pid_file', pid_file=self.pid_file)
         kill_cmd = f'if [ -f {self.pid_file} ]; then kill -9 $(cat {self.pid_file}) >/dev/null 2>&1 || true; fi'
-        self.dut.safe_run(kill_cmd, hide=True)
-        self.dut.safe_run(f'rm -f {self.log_file} {self.pid_file}', hide=True)
+        try:
+            self.dut.safe_run(kill_cmd, hide=True)
+            self.dut.safe_run(f'rm -f {self.log_file} {self.pid_file}', hide=True)
+        except Exception as e:
+            logger.debug('sysfs_teardown_cleanup_failed', error=str(e))
         self.metrics = self._parse_data(raw_lines)
         if self.metrics:
             logger.debug('aggregated_metrics_metrics', metrics=self.metrics)

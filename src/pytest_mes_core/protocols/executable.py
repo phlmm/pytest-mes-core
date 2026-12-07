@@ -1,11 +1,13 @@
-import anyio
-import structlog
-import logging
+import shlex
 from pathlib import Path
-from typing import Dict, Any, Optional
-from pytest_mes_core.transports import DutTransport, HostSideBuffer, TransportConnectionError, TransportTimeoutError
-from pytest_mes_core.protocols import ValidatorResult
+from typing import Any, Dict, Optional
+
+import structlog
+
 from pytest_mes_core.config import ExecutableConfig
+from pytest_mes_core.protocols import ValidatorResult
+from pytest_mes_core.transports import DutTransport, HostSideBuffer, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.exec')
 FATAL_SIGNALS = {132: 'SIGILL (Illegal Instruction - Compiled for wrong ARM architecture?)', 134: 'SIGABRT (Abort - Failed C assertion or glibc panic)', 135: 'SIGBUS (Bus Error - Bad physical memory alignment)', 136: 'SIGFPE (Floating Point Exception - Division by zero)', 137: 'SIGKILL (Assassinated by Linux OOM Killer)', 139: 'SIGSEGV (Segmentation Fault - Null pointer or buffer overflow)'}
 
@@ -41,6 +43,7 @@ class CustomPayloadValidator:
             return ValidatorResult(passed=False, error_msg=f'Transport pipe shattered during pre-flight check: {e}')
         tailer: Optional[HostSideBuffer] = None
         context_data: Dict[str, Any] = {}
+        completed = False
         try:
             if cfg.log_file_path:
                 logger.debug('arming_background_vacuum_for_log_file_path', log_file_path=cfg.log_file_path)
@@ -48,6 +51,7 @@ class CustomPayloadValidator:
                 tailer.start()
             logger.debug('spawning_binary_and_blocking_for_up_to_timeout_s_s', timeout_s=cfg.timeout_s)
             res = dut.safe_run(full_cmd, timeout_s=cfg.timeout_s)
+            completed = True
             context_data['exit_code'] = res.exited
             context_data['stdout_tail'] = res.stdout.strip()[-500:] if res.stdout else ''
             context_data['stderr_tail'] = res.stderr.strip()[-500:] if res.stderr else ''
@@ -107,9 +111,10 @@ class CustomPayloadValidator:
         finally:
             if dut.is_connected:
                 try:
-                    logger.debug('zero_leakage_reaping_binary_name_and_clearing_logs', binary_name=binary_name)
-                    dut.safe_run(f'killall -9 {binary_name} >/dev/null 2>&1 || true', timeout_s=5.0)
+                    if not completed:
+                        logger.debug('zero_leakage_reaping_binary_name_and_clearing_logs', binary_name=binary_name)
+                        dut.safe_run(f'killall -9 {shlex.quote(binary_name)} >/dev/null 2>&1 || true', timeout_s=5.0)
                     if cfg.log_file_path:
-                        dut.safe_run(f'rm -f {cfg.log_file_path} >/dev/null 2>&1 || true', timeout_s=5.0)
+                        dut.safe_run(f'rm -f {shlex.quote(cfg.log_file_path)} >/dev/null 2>&1 || true', timeout_s=5.0)
                 except Exception as teardown_err:
                     logger.debug('cleanup_failed_transport_likely_dying_teardown_err', teardown_err=teardown_err)

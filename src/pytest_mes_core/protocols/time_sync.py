@@ -1,12 +1,13 @@
-import anyio
-import structlog
-import time
 import json
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+import time
+from typing import Any, Dict
+
+import structlog
+
+from pytest_mes_core.config import TimeDaemonType, TimeSyncConfig
 from pytest_mes_core.protocols import ValidatorResult
-from pytest_mes_core.config import TimeSyncConfig, TimeDaemonType
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.time')
 
 class RtcTimeValidator:
@@ -36,7 +37,8 @@ class RtcTimeValidator:
                 logger.debug('auditing_hardware_pulse_per_second_pps_interrupts_on_pps_devices', pps_devices=cfg.pps_devices)
                 for pps in cfg.pps_devices:
                     res_pps = dut.safe_run(f'timeout 2.5 ppstest {pps} 2>/dev/null', timeout_s=4.0)
-                    if res_pps.ok and ('assert' in res_pps.stdout or 'clear' in res_pps.stdout):
+                    has_pps_edge = 'assert' in res_pps.stdout or 'clear' in res_pps.stdout
+                    if (res_pps.ok or res_pps.exited in (124, 143)) and has_pps_edge:
                         context_data[f'{pps}_hardware_active'] = True
                         logger.debug('pps_active_on_pps', pps=pps)
                     else:
@@ -58,8 +60,12 @@ class RtcTimeValidator:
             valid_rtcs = []
             for rtc in cfg.rtc_paths:
                 logger.debug('probing_physical_hardware_rtc_rtc', rtc=rtc)
-                res_rtc = dut.safe_run(f'cat {rtc}/since_epoch 2>/dev/null || date -u +%s -d "$(cat {rtc}/time 2>/dev/null)"', timeout_s=2.0)
-                rtc_name = rtc.split('/')[-2] if '/' in rtc else rtc
+                res_rtc = dut.safe_run(
+                    f'cat {rtc}/since_epoch 2>/dev/null || (t=$(cat {rtc}/time 2>/dev/null) && [ -n "$t" ] && date -u +%s -d "$t")',
+                    timeout_s=2.0,
+                )
+                rtc_clean = rtc.rstrip('/')
+                rtc_name = rtc_clean.split('/')[-1] if '/' in rtc_clean else rtc_clean
                 if res_rtc.ok and res_rtc.stdout.strip().isdigit():
                     rtc_epoch = float(res_rtc.stdout.strip())
                     rtc_drift = abs(dut_sys_epoch - rtc_epoch)

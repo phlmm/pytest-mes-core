@@ -1,14 +1,23 @@
-import structlog
 import os
 import time
-import logging
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
+from typing import Union
+
+import structlog
+
 try:
     import fcntl
 except ImportError:
     fcntl = None
-from pytest_mes_core.telemetry.base import StationContext, TestRecord, TelemetryDeliveryError, TelemetrySerializationError
+from pytest_mes_core.telemetry.base import (
+    StationContext,
+    TelemetryDeliveryError,
+    TelemetrySerializationError,
+    TestRecord,
+    sanitize_filename_component,
+)
+
 logger = structlog.get_logger('mes_core.telemetry.jsonl')
 
 class JsonlTelemetryExporter:
@@ -33,7 +42,8 @@ class JsonlTelemetryExporter:
         date_str = datetime.now().strftime('%Y-%m-%d')
         session_dir = self.base_log_dir / 'jsonl_streams' / date_str
         session_dir.mkdir(parents=True, exist_ok=True)
-        self.active_file = session_dir / f'{context.run_id}.jsonl'
+        safe_run_id = sanitize_filename_component(context.run_id)
+        self.active_file = session_dir / f'{safe_run_id}.jsonl'
         logger.info('session_armed_streaming_localized_jsonl_to_active_file', active_file=self.active_file)
 
 
@@ -67,9 +77,10 @@ class JsonlTelemetryExporter:
             raise TelemetryDeliveryError('Telemetry flush failed! Disk full? Emergency dump attempted.')
 
 
-    def end_session(self, session_passed: bool) -> None:
+    def end_session(self, session_passed: Union[bool, StationContext] = True) -> None:
         """Finalizes the run. (JSONL does not require EOF markers, so we just log it)."""
-        logger.info('machine_stream_finalized_overall_result_val', val='PASS' if session_passed else 'FAIL')
+        passed_flag = True if isinstance(session_passed, StationContext) else bool(session_passed)
+        logger.info('machine_stream_finalized_overall_result_val', val='PASS' if passed_flag else 'FAIL')
 
 
     def _atomic_append(self, filepath: Path, payload: str) -> None:

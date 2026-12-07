@@ -1,20 +1,32 @@
 # tests/integration/test_docker_failover.py
 import shutil
 import socket
-import threading
 import subprocess
-import pytest
+import threading
 from typing import Generator
 
+import pytest
+
 from pytest_mes_core.config import SshTargetConfig
-from pytest_mes_core.transports.ssh import EphemeralSSHClient
-from pytest_mes_core.transports.failover import FailoverTransport
 from pytest_mes_core.transports.base import CommandResult
+from pytest_mes_core.transports.failover import FailoverTransport
+from pytest_mes_core.transports.ssh import EphemeralSSHClient
 from tests.mocks.virtual_transport import MockTransport
 
-# 1. Skip this entire suite if the CI runner doesn't have Docker installed
-if not shutil.which("docker"):
-    pytest.skip("Docker is required for physical TCP failover testing.", allow_module_level=True)
+
+def _docker_available() -> bool:
+    if not shutil.which("docker"):
+        return False
+    try:
+        res = subprocess.run(["docker", "info"], capture_output=True, timeout=5)
+        return res.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+# 1. Skip this entire suite if Docker is unavailable or daemon is not running
+if not _docker_available():
+    pytest.skip("Docker daemon is not available.", allow_module_level=True)
 
 
 def wait_for_ssh_banner(host: str, port: int, timeout_s: float = 30.0) -> None:
@@ -115,36 +127,39 @@ def test_physical_tcp_shatter_triggers_failover(ssh_container: str) -> None:
     # 3. Arm the Matrix
     matrix = FailoverTransport(primary=primary_ssh, fallback=fallback_serial)
 
-    # Because we verified the banner in the fixture, this will connect instantly.
-    matrix.connect()
-    assert matrix.is_failed_over is False
+    try:
+        # Because we verified the banner in the fixture, this will connect instantly.
+        matrix.connect()
+        assert matrix.is_failed_over is False
 
-    # 4. Prove Primary is routing TCP traffic natively
-    res_primary = matrix.safe_run("echo ALIVE")
-    assert res_primary.ok is True
-    assert "ALIVE" in res_primary.stdout
+        # 4. Prove Primary is routing TCP traffic natively
+        res_primary = matrix.safe_run("echo ALIVE")
+        assert res_primary.ok is True
+        assert "ALIVE" in res_primary.stdout
 
-    # ==============================================================
-    # 5. THE ASSASSINATION (Simulate Toradex 12V Power Loss)
-    # ==============================================================
-    def pull_the_plug() -> None:
-        import time
-        # Give the SSH command 1 second to firmly establish its blocking read
-        time.sleep(1.0)
-        # `docker kill` sends SIGKILL. No TCP FIN packet is sent.
-        subprocess.run(["docker", "kill", ssh_container], capture_output=True)
+        # ==============================================================
+        # 5. THE ASSASSINATION (Simulate Toradex 12V Power Loss)
+        # ==============================================================
+        def pull_the_plug() -> None:
+            import time
+            # Give the SSH command 1 second to firmly establish its blocking read
+            time.sleep(1.0)
+            # `docker kill` sends SIGKILL. No TCP FIN packet is sent.
+            subprocess.run(["docker", "kill", ssh_container], capture_output=True)
 
-    assassin = threading.Thread(target=pull_the_plug)
-    assassin.start()
+        assassin = threading.Thread(target=pull_the_plug)
+        assassin.start()
 
-    # 6. Execute a long-running command.
-    # At t=1s, the container vanishes. Paramiko will throw an EOFError.
-    # The Matrix MUST catch it and seamlessly reroute to Serial.
-    res_survival = matrix.safe_run("sleep 10 && echo SURVIVED", timeout_s=15.0, auto_retry=True)
+        # 6. Execute a long-running command.
+        # At t=1s, the container vanishes. Paramiko will throw an EOFError.
+        # The Matrix MUST catch it and seamlessly reroute to Serial.
+        res_survival = matrix.safe_run("sleep 10 && echo SURVIVED", timeout_s=15.0, auto_retry=True)
 
-    # 7. The Mathematical Proof
-    assert matrix.is_failed_over is True
-    assert res_survival.ok is True
-    assert res_survival.stdout == "SERIAL SURVIVED"
+        # 7. The Mathematical Proof
+        assert matrix.is_failed_over is True
+        assert res_survival.ok is True
+        assert res_survival.stdout == "SERIAL SURVIVED"
 
-    assassin.join()
+        assassin.join()
+    finally:
+        matrix.disconnect()

@@ -1,14 +1,15 @@
-import structlog
 # src/pytest_mes_core/host_adapters/sd_mux.py
 import os
-import logging
 import subprocess
 import sys
 import time
 from typing import Any, Optional
+
+import structlog
+
 from pytest_mes_core.config import UsbSdMuxConfig
-from pytest_mes_core.host_adapters import BaseHostAdapter, HostAdapterError
-from pytest_mes_core.host_adapters import hardware_mutex, HostMutexTimeoutError
+from pytest_mes_core.host_adapters.base import BaseHostAdapter, HostAdapterError
+from pytest_mes_core.host_adapters.mutex import HostMutexTimeoutError, hardware_mutex
 
 logger = structlog.get_logger('mes_core.host_adapters.usb_sd_mux')
 
@@ -35,11 +36,11 @@ class HostUsbSdMuxAdapter(BaseHostAdapter):
     ------------------------------------
     When ``config.recovery_gpio`` is set to 0 or 1 the adapter can also assert
     and release the DUT recovery line by driving that auxiliary open-drain output
-    directly via the ``usbsdmux`` Python library — no separate gpiod/gpiochip
+    directly via the ``usbsdmux`` Python library -- no separate gpiod/gpiochip
     wiring needed for this signal.
 
-    * ``recovery_assert()`` — drives the configured GPIO **low** (open-drain asserted)
-    * ``recovery_release()`` — drives the configured GPIO **high** (released / floating)
+    * ``recovery_assert()`` -- drives the configured GPIO **low** (open-drain asserted)
+    * ``recovery_release()`` -- drives the configured GPIO **high** (released / floating)
 
     On the Classic variant (Pca9536-based) these methods are no-ops and emit a
     warning, because that hardware has no user GPIOs.
@@ -60,21 +61,26 @@ class HostUsbSdMuxAdapter(BaseHostAdapter):
 
         The udev rule creates entries like::
 
-            /dev/usb-sd-mux/id-000000001781   ← Classic (12-digit)
-            /dev/usb-sd-mux/id-00048.00717    ← Fast    (dotted, no padding)
+            /dev/usb-sd-mux/id-000000001781   <- Classic (12-digit)
+            /dev/usb-sd-mux/id-00048.00717    <- Fast    (dotted, no padding)
 
         Rather than guessing the padding, we glob the directory and pick the
-        entry whose filename ends with the configured serial_id.  If nothing
-        matches we fall back to ``/dev/usb-sd-mux/id-<serial_id>`` verbatim
-        so the usual "device not found" error is still raised by the caller.
+        entry whose identifier matches the configured serial_id (exact or
+        zero-padded integer match). If nothing matches we fall back to
+        ``/dev/usb-sd-mux/id-<serial_id>`` verbatim so the usual
+        "device not found" error is raised by the caller.
         """
+        if not serial_id or not serial_id.strip():
+            return f'/dev/usb-sd-mux/id-{serial_id}'
         import glob as _glob
         candidates = _glob.glob('/dev/usb-sd-mux/id-*')
         for path in candidates:
-            # Match by suffix so '00048.00717' matches 'id-00048.00717'
-            if os.path.basename(path).endswith(serial_id):
+            raw_id = os.path.basename(path).removeprefix('id-')
+            if raw_id == serial_id:
                 return path
-        # Fallback — no udev entry found; let the caller raise the usual error.
+            if '.' not in serial_id and '.' not in raw_id and raw_id == serial_id.zfill(len(raw_id)):
+                return path
+        # Fallback -- no udev entry found; let the caller raise the usual error.
         return f'/dev/usb-sd-mux/id-{serial_id}'
 
     def _set_mux_state(self, state: str) -> None:
@@ -109,7 +115,7 @@ class HostUsbSdMuxAdapter(BaseHostAdapter):
         Opens a usbsdmux Python driver handle for whichever variant is connected.
 
         Works for both Classic (Pca9536) and Fast (Tca6408) variants.
-        Returns ``None`` — with a warning — if the library is absent or the
+        Returns ``None`` -- with a warning -- if the library is absent or the
         device path does not exist.
         """
         if not _HAS_USBSDMUX_LIB:
@@ -144,19 +150,18 @@ class HostUsbSdMuxAdapter(BaseHostAdapter):
         - the device path does not exist
         """
         if self.cfg.recovery_gpio is None:
-            # GPIO control not configured — silent no-op for Classic setups.
+            # GPIO control not configured -- silent no-op for Classic setups.
             return None
         return self._open_driver()
 
     def _set_gpio(self, gpio: int, *, high: bool) -> None:
-        """
-        Drive a Fast-variant auxiliary GPIO high or low.
-
-        Skips silently when the driver cannot be acquired (Classic variant,
-        library absent, device offline).
-        """
+        """Drive a Fast-variant auxiliary GPIO high or low."""
         driver = self._get_fast_driver()
         if driver is None:
+            if self.cfg.recovery_gpio is not None:
+                raise HostAdapterError(
+                    f"Cannot drive recovery GPIO {gpio}: usbsdmux driver unavailable for '{self.device_path}'."
+                )
             return
 
         direction = 'HIGH' if high else 'LOW'
@@ -258,11 +263,11 @@ class HostUsbSdMuxAdapter(BaseHostAdapter):
         """Return the current level of the recovery GPIO on the Fast variant.
 
         Reads the GPIO configured in ``config.recovery_gpio`` directly from
-        the TCA6408 I²C expander on the sdFST hardware.
+        the TCA6408 I2C expander on the sdFST hardware.
 
         Returns:
             ``'high'`` or ``'low'`` when a ``recovery_gpio`` is configured and
-            the Fast variant is in use.  Returns ``None`` \u2014 without raising \u2014
+            the Fast variant is in use. Returns ``None`` -- without raising --
             when ``recovery_gpio`` is not configured or the driver is unavailable.
 
         Raises:
@@ -314,12 +319,12 @@ class HostUsbSdMuxAdapter(BaseHostAdapter):
         logger.debug('acquiring_hardware_lock_for_mux_serial_id', serial_id=self.cfg.serial_id)
         try:
             self._mutex_context = hardware_mutex(resource_name=f'sdmux_{self.cfg.serial_id}', timeout_s=self.mutex_timeout_s)
+            self._mutex_context.__enter__()
         except HostMutexTimeoutError as e:
+            self._mutex_context = None
             err_msg = f'Failed to acquire SD-Mux {self.cfg.serial_id}: {e}'
             logger.critical('fatal_err_msg', err_msg=err_msg)
             raise HostAdapterError(err_msg)
-
-        self._mutex_context.__enter__()
         try:
             # 2. Toggle physical hardware to HOST
             logger.info('hardware_locked_toggling_device_path_to_host_pc', device_path=self.device_path)
@@ -362,14 +367,14 @@ class SdMuxRecoveryStrategy:
     Lifecycle
     ---------
     trigger_recovery(fsm)
-        1. Assert GPIO (LOW) — holds RECOVERY# before power is applied.
+        1. Assert GPIO (LOW) -- holds RECOVERY# before power is applied.
         2. Power-cycle the board via ``fsm._do_energize()``.
         3. Wait ``latch_time_s`` for the SoC BootROM to sample the pin.
-        4. Release GPIO (HIGH) — de-asserts RECOVERY# so subsequent resets
+        4. Release GPIO (HIGH) -- de-asserts RECOVERY# so subsequent resets
            boot normally (e.g. from the eMMC after TEZI flashes it).
 
     release_recovery(fsm)
-        No-op — the pin is already released inside ``trigger_recovery`` after
+        No-op -- the pin is already released inside ``trigger_recovery`` after
         the latch delay.  The method exists to satisfy the ``RecoveryStrategy``
         interface so this class is a drop-in replacement for GpioRecoveryStrategy.
 
@@ -405,22 +410,18 @@ class SdMuxRecoveryStrategy:
         self._mux._set_mux_state('dut')
         time.sleep(0.3)
 
-        # 1. Assert RECOVERY# — must happen BEFORE power is applied so the
-        #    SoC BootROM samples it on the rising edge of VDD.
+        # Assert RECOVERY# before power is applied so the BootROM samples it,
+        # and always release the pin even if power-on or sleeping raises.
         self._mux.recovery_assert()
-
-        # 2. Apply power.  _do_energize() reconnects the serial port as well.
-        fsm._do_energize()
-
-        # 3. Hold asserted long enough for BootROM to latch the boot mode.
-        logger.debug('sd_mux_recovery_latch_wait', latch_time_s=self._latch_time_s)
-        time.sleep(self._latch_time_s)
-
-        # 4. Release — RECOVERY# goes high; subsequent resets boot normally.
-        self._mux.recovery_release()
+        try:
+            fsm._do_energize()
+            logger.debug('sd_mux_recovery_latch_wait', latch_time_s=self._latch_time_s)
+            time.sleep(self._latch_time_s)
+        finally:
+            self._mux.recovery_release()
         logger.info('sd_mux_recovery_trigger_complete', action='pin_released_dut_enumerating_on_usb')
 
 
     def release_recovery(self, fsm: Any) -> None:
-        """No-op — the pin was already released inside trigger_recovery."""
+        """No-op -- the pin was already released inside trigger_recovery."""
         logger.debug('sd_mux_release_recovery_no_op', reason='pin_released_during_trigger_after_latch')

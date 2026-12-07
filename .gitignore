@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
 .venv/
 venv/
 env/
@@ -26,9 +27,12 @@ docs_build/
 # Framework Artifacts & Configurations
 artifacts/
 projects/
+.mes_cache/
 
 # Ctags / IDEs
 tags
+tags.*
+*.pid
 .vscode/
 .idea/
 

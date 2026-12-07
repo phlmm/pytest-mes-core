@@ -1,6 +1,8 @@
 import pytest
-from pytest_mes_core.provisioning.mcu_flasher import McuProvisioner
+
 from pytest_mes_core.provisioning.base import ImageVerificationError
+from pytest_mes_core.provisioning.mcu_flasher import McuProvisioner
+
 
 class _SyncSwdStub:
     """Minimal swd transport stub exposing only read_memory."""

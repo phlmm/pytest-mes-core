@@ -1,7 +1,8 @@
-import structlog
 import subprocess
-import logging
 from typing import Optional
+
+import structlog
+
 logger = structlog.get_logger('mes_core.host_adapters.diagnostics')
 
 class ResourceDiagnostics:
@@ -10,14 +11,14 @@ class ResourceDiagnostics:
     @staticmethod
     def get_device_owner(device_path: str) -> Optional[str]:
         """Checks if a /dev/ node is currently opened by any process on the OS.
-        
+
         Uses fuser or lsof to identify process IDs and program names locking the device.
 
         Args:
             device_path: The absolute path to the hardware device (e.g. /dev/ttyUSB0).
 
         Returns:
-            str: A formatted string of the culprit (e.g., 'PID 4092 (minicom)'), 
+            str: A formatted string of the culprit (e.g., 'PID 4092 (minicom)'),
                 or None if the device is free.
         """
         logger.debug('interrogating_kernel_for_locks_on_device_path', device_path=device_path)

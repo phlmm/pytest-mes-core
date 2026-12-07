@@ -6,26 +6,20 @@ Provides a strict, transport-agnostic contract for downstream physics protocols.
 """
 
 # 1. The Core Contracts & Exceptions
-from .base import (
-    DutTransport,
-    CommandResult,
-    TransportError,
-    TransportConnectionError,
-    TransportTimeoutError
-)
-
-# 2. The Physical Implementations
-from .ssh import EphemeralSSHClient
-from .serial_client import EphemeralSerialClient
-from .mqtt_client import MqttClient
-from .pyocd_client import PyOcdTransport
-from .probe_rs_client import ProbeRsTransport, ProbeRsError
-
-# 3. The Auto-Healing Matrix
-from .failover import FailoverTransport
+from .base import CommandResult, DutTransport, TransportConnectionError, TransportError, TransportTimeoutError
 
 # 4. Utilities
 from .chunking import HostSideBuffer
+
+# 3. The Auto-Healing Matrix
+from .failover import FailoverTransport
+from .mqtt_client import MqttClient
+from .probe_rs_client import ProbeRsError, ProbeRsTransport
+from .pyocd_client import PyOcdTransport
+from .serial_client import EphemeralSerialClient
+
+# 2. The Physical Implementations
+from .ssh import EphemeralSSHClient
 
 # ==========================================
 # STRICT PUBLIC API BOUNDARY

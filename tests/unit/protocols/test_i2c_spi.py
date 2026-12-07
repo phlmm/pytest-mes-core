@@ -1,10 +1,11 @@
-import anyio
-import functools
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, MagicMock
-from pytest_mes_core.transports.base import CommandResult
+
 from pytest_mes_core.protocols.i2c_bus import I2cBus, _format_hex
 from pytest_mes_core.protocols.spi_bus import SpiBus
+from pytest_mes_core.transports.base import CommandResult
+
 
 def test_i2c_format_hex():
     assert _format_hex(66) == '0x42'

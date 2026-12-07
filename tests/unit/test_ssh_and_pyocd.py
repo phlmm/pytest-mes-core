@@ -1,14 +1,19 @@
+"""
+Unit tests for EphemeralSSHClient and PyOcdTransport.
+
+All network/hardware I/O is fully mocked -- no real SSH or SWD probe required.
+"""
 from __future__ import annotations
-import anyio
-import functools
-'\nUnit tests for EphemeralSSHClient and PyOcdTransport.\n\nAll network/hardware I/O is fully mocked — no real SSH or SWD probe required.\n'
+
 import socket
-import threading
-from unittest.mock import MagicMock, PropertyMock, patch, call
+from unittest.mock import MagicMock, patch
+
 import pytest
+
 from pytest_mes_core.config import SshTargetConfig
-from pytest_mes_core.transports.base import CommandResult, TransportConnectionError, TransportTimeoutError
+from pytest_mes_core.transports.base import TransportConnectionError
 from pytest_mes_core.transports.ssh import EphemeralSSHClient
+
 
 def _make_ssh_cfg(ip: str='192.168.1.10', user: str='root', port: int=22, password: str='root', forensic: bool=False) -> SshTargetConfig:
     cfg = SshTargetConfig(ip_address=ip, user=user, port=port, password=password, connect_timeout_s=5.0, forensic_journaling=forensic)
@@ -87,6 +92,16 @@ class TestSSHConnect:
         client, mock_conn = _connected_client()
         mock_conn.close.side_effect = Exception('socket gone')
         client.disconnect()
+
+    def test_connect_failure_closes_half_open_paramiko_client_and_clears_host_keys(self):
+        client, mock_conn = _make_client()
+        mock_conn.is_connected = False
+        mock_conn.open.side_effect = Exception('BadHostKeyException')
+        with patch.object(client.connect.retry, 'sleep', lambda _s: None):
+            with pytest.raises(TransportConnectionError, match='Failed to connect'):
+                client.connect()
+        assert mock_conn.client.close.call_count == 10
+        assert mock_conn.client.get_host_keys.return_value.clear.call_count == 10
 
 class TestSSHSafeRun:
 
@@ -260,8 +275,8 @@ class TestPyOcdTransport:
     """
 
     def _make_pyocd(self):
-        from pytest_mes_core.transports.pyocd_client import PyOcdTransport
         from pytest_mes_core.config.instruments import PyOcdTargetConfig
+        from pytest_mes_core.transports.pyocd_client import PyOcdTransport
         cfg = PyOcdTargetConfig(target='stm32h753zitx', frequency=4000000)
         return PyOcdTransport(cfg)
 

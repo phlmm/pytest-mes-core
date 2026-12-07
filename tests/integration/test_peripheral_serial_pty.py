@@ -5,19 +5,20 @@ Covers: connect(), disconnect(), send(), expect(), clear_rx_buffer(),
 """
 import os
 import pty
-import time
 import threading
+import time
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 import serial as pyserial
 
 from pytest_mes_core.config import HostSerialConfig
-from pytest_mes_core.host_adapters.peripheral_serial import HostPeripheralSerialAdapter
 from pytest_mes_core.host_adapters.base import (
     HostAdapterError,
-    HostResourceBusyError,
     HostHardwareDisconnectError,
+    HostResourceBusyError,
 )
+from pytest_mes_core.host_adapters.peripheral_serial import HostPeripheralSerialAdapter
 
 
 def _make_adapter(slave_name: str, timeout_s: float = 1.0) -> HostPeripheralSerialAdapter:

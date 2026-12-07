@@ -1,13 +1,15 @@
-import structlog
 import re
-import time
-import logging
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Optional
+
+import structlog
+
 from pytest_mes_core.provisioning.base import BaseProvisioner, ProvisioningError
-from pytest_mes_core.utils.process import LiveProcess, ProcessTimeoutError, ProcessExecutionError
 from pytest_mes_core.transports.serial_client import EphemeralSerialClient
+from pytest_mes_core.utils.process import LiveProcess, ProcessExecutionError, ProcessTimeoutError
+
 logger = structlog.get_logger('mes_core.provisioning.tezi')
 
 class UuuTeziProvisioner(BaseProvisioner):
@@ -18,7 +20,7 @@ class UuuTeziProvisioner(BaseProvisioner):
     """
     _LSUSB_NXP_RE = re.compile('(1fc9:01[0-9a-f]{2}|1fc9:00[0-9a-f]{2}|15a2:00[0-9a-f]{2}|0451:6165)', re.IGNORECASE)
     _UUU_RECOVERY_RE = re.compile('(SE Blank|SDP:)', re.IGNORECASE)
-    _UUU_SUCCESS_RE = re.compile('(\\[\\s*Done|\\]\\s*Done\\b|Success\\s+[1-9]\\d*\\s+Failure\\s+0)', re.IGNORECASE)
+    _UUU_SUCCESS_RE = re.compile('(\\[\\s*Done|\\]\\s*Done\\b|FB:\\s*done\\b|Success\\s+[1-9]\\d*\\s+Failure\\s+0)', re.IGNORECASE)
     _UUU_FAIL_RE = re.compile('([\\[\\]]\\s*Fail\\b|uuu Failed)', re.IGNORECASE)
     _UUU_PERMISSION_RE = re.compile('(LIBUSB_ERROR_ACCESS|libusb_open failed|Access denied|Permission denied)', re.IGNORECASE)
 
@@ -29,21 +31,17 @@ class UuuTeziProvisioner(BaseProvisioner):
 
     @staticmethod
     def _invoke_release_recovery(fsm: Any) -> None:
-        """Bridge to the FSM's async release_recovery from this sync context.
-
-        provision() may run inside an anyio worker thread (async_provision path)
-        or in a plain sync context; handle both. Sync callables (test mocks,
-        custom FSMs) are invoked directly.
-        """
+        """Invoke fsm.release_recovery(), bridging coroutine functions via asyncio.run."""
+        import asyncio
         import inspect
+
         fn = fsm.release_recovery
         if inspect.iscoroutinefunction(fn):
-            try:
-                fn()      # inside an anyio worker thread
-            except RuntimeError:
-                fn()                  # plain sync caller, no loop
-        else:
-            fn()
+            asyncio.run(fn())
+            return
+        res = fn()
+        if inspect.isawaitable(res):
+            asyncio.run(res)
 
     def _is_device_in_recovery(self) -> bool:
         """Polls the Linux USB tree to verify the SoC BootROM is visible.
@@ -58,13 +56,13 @@ class UuuTeziProvisioner(BaseProvisioner):
             if self.usb_path:
                 res_uuu = subprocess.run(['uuu', '-lsusb'], capture_output=True, text=True, timeout=5)
                 out_uuu = res_uuu.stdout.lower() + res_uuu.stderr.lower()
-                return self.usb_path in out_uuu
-            
+                return bool(re.search(rf'(?:^|\s){re.escape(self.usb_path.lower())}(?:\s|$)', out_uuu, re.MULTILINE))
+
             # 1. Native OS Radar (Bypasses uuu permission/sudo traps)
             res_lsusb = subprocess.run(['lsusb'], capture_output=True, text=True, timeout=5)
             if self._LSUSB_NXP_RE.search(res_lsusb.stdout):
                 return True
-                
+
             # 2. Fallback to uuu (Check stderr as well, where uuu sometimes prints)
             res_uuu = subprocess.run(['uuu', '-lsusb'], capture_output=True, text=True, timeout=5)
             return bool(self._UUU_RECOVERY_RE.search(res_uuu.stdout))
@@ -78,76 +76,85 @@ class UuuTeziProvisioner(BaseProvisioner):
 
 
     def _run_ti_dfu_sequence(self, tezi_dir):
-        from pathlib import Path
+        import subprocess
         import tempfile
         import time
-        import subprocess
-        
-        dfu_bin = tezi_dir / "recovery" / "dfu-util"
+        from pathlib import Path
+
+        dfu_bin = tezi_dir / "dfu-util"
+        if not dfu_bin.exists():
+            dfu_bin = tezi_dir / "recovery" / "dfu-util"
         if not dfu_bin.exists():
             dfu_bin = Path("dfu-util")
-            
+
         def wait_for_usb(vid_pid, timeout=15):
-            start = time.time()
-            while time.time() - start < timeout:
-                res = subprocess.run(["lsusb", "-d", vid_pid], capture_output=True, text=True)
+            start = time.monotonic()
+            while time.monotonic() - start < timeout:
+                res = subprocess.run(["lsusb", "-d", vid_pid], capture_output=True, text=True, timeout=5)
                 if res.returncode == 0 and res.stdout.strip():
                     time.sleep(1.0)
                     return True
                 time.sleep(0.5)
-            from pytest_mes_core.provisioning.base import ProvisioningError
             raise ProvisioningError(f"Timeout waiting for USB device {vid_pid} to enumerate!")
-            
+
         def run_dfu(vid_pid, alt_setting, file_path, read=False):
             wait_for_usb(vid_pid)
             cmd = [str(dfu_bin), "-d", vid_pid, "-R", "-a", alt_setting]
             if read:
                 cmd.extend(["-U", str(file_path)])
             else:
+                if not Path(file_path).exists():
+                    raise ProvisioningError(f"Missing TI DFU payload file: {file_path}")
                 cmd.extend(["-D", str(file_path)])
-                
-            from structlog import get_logger
-            logger = get_logger()
+
             logger.debug(f"[TEZI] Executing DFU: {' '.join(cmd)}")
-            res = subprocess.run(cmd, capture_output=True, text=True)
-            
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            combined = f"{res.stdout}\n{res.stderr}"
+            if res.returncode != 0:
+                ok = (Path(file_path).exists() and Path(file_path).stat().st_size > 0) if read else (
+                    "Download done." in combined or "Done!" in combined or "File downloaded successfully" in combined
+                )
+                if not ok:
+                    raise ProvisioningError(
+                        f"dfu-util failed for '{alt_setting}' (exit {res.returncode}): "
+                        f"stdout={res.stdout.strip()} stderr={res.stderr.strip()}"
+                    )
+
         with tempfile.TemporaryDirectory() as tmpdir:
             soc_id_bin = Path(tmpdir) / "SocId.bin"
             run_dfu("0451:6165", "SocId", soc_id_bin, read=True)
-            
+
             from pytest_mes_core.provisioning.base import ProvisioningError
             if not soc_id_bin.exists() or soc_id_bin.stat().st_size < 24:
                 raise ProvisioningError("Failed to read SocId from AM62x BootROM. Is dfu-util working?")
-                
+
             with open(soc_id_bin, "rb") as f:
                 f.seek(20)
                 soc_type = f.read(4).decode('ascii', errors='ignore')
-                
-        from structlog import get_logger
-        logger = get_logger()
+
         logger.info(f"AM62x SoC Type detected: {soc_type}")
         time.sleep(2.0)
-        
+
         if "GP" in soc_type:
             tiboot3 = tezi_dir.parent / "tiboot3-am62x-gp-verdin.bin"
         else:
             tiboot3 = tezi_dir.parent / "tiboot3-am62x-hs-fs-verdin.bin"
-            
+
         tispl = tezi_dir.parent / "tispl.bin"
         uboot = tezi_dir.parent / "u-boot.img-recoverytezi"
-        
+
         logger.info(f"Injecting {tiboot3.name} into AM62x BootROM...")
         run_dfu("0451:6165", "bootloader", tiboot3)
         time.sleep(2.0)
-        
-        logger.info(f"Injecting tispl.bin into R5 SPL...")
+
+        logger.info("Injecting tispl.bin into R5 SPL...")
         run_dfu("1b67:4000", "tispl.bin", tispl)
         time.sleep(2.0)
-        
-        logger.info(f"Injecting u-boot.img into A53 SPL...")
+
+        logger.info("Injecting u-boot.img into A53 SPL...")
         run_dfu("1b67:4000", "u-boot.img", uboot)
         time.sleep(2.0)
-        
+
         logger.info("[TEZI] TI DFU Sequence complete! Handing over to uuu for FIT image injection...")
 
     def provision(
@@ -193,67 +200,82 @@ class UuuTeziProvisioner(BaseProvisioner):
             logger.critical('fatal_err_msg', err_msg=err_msg)
             raise ProvisioningError(err_msg)
         target_str = f' on USB port {self.usb_path}' if self.usb_path else ''
-        logger.info('waiting_up_to_wait_for_recovery_s_s_for_dut_to_enter_recovery_mode_target_str', wait_for_recovery_s=self.wait_for_recovery_s, target_str=target_str)
-        t_wait_start = time.perf_counter()
-        device_found = False
-        while time.perf_counter() - t_wait_start < self.wait_for_recovery_s:
-            logger.debug('[TEZI] Polling USB bus for NXP BootROM...')
-            if self._is_device_in_recovery():
-                device_found = True
-                break
-            try:
-                time.sleep(0.5) # Fast poll to snap execution instantly
-            except KeyboardInterrupt:
-                raise ProvisioningError("USB polling interrupted by operator (Ctrl+C).")
-        if not device_found:
-            err_msg = f'Timeout waiting for USB Recovery mode{target_str}. Is the boot jumper set?'
-            logger.critical('fatal_err_msg', err_msg=err_msg)
-            raise ProvisioningError(err_msg)
-            
-        logger.info('dut_detected_injecting_tezi_payload_from_name', name=tezi_dir.name)
-        
-        import subprocess
-        res_lsusb = subprocess.run(['lsusb'], capture_output=True, text=True)
-        if "0451:6165" in res_lsusb.stdout:
-            self._run_ti_dfu_sequence(tezi_dir)
-            
-        # 2. Execute uuu securely
-        # Note: If the host lacks NXP udev rules, uuu will fail here with a libusb permission error.
-        # The operator must either run Pytest with sudo, or install the udev rules.
-        cmd = ['uuu']
-        if self.usb_path:
-            cmd.extend(['-m', self.usb_path])
-        cmd.append(str(tezi_dir.absolute()))
+        watchdog = getattr(serial_client, 'watchdog', None) if serial_client else None
+        was_muted = getattr(watchdog, '_muted', False) if watchdog else False
+        if watchdog and hasattr(watchdog, 'mute') and not was_muted:
+            watchdog.mute()
         try:
-            process = LiveProcess(cmd, self.flash_timeout_s, logger).execute()
-            clean_stdout = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', process.stdout)
-            logger.debug(f"UUU Output:\n{clean_stdout}")
-            
-            # 3. Analyze output physics
-            if process.returncode != 0:
-                log_path = process.export_log(Path('/tmp/mes_artifacts'))
-                logger.critical('tezi_fatal_uuu_rejected_the_payload_code_returncode_trace_saved_to_log_path', returncode=process.returncode, log_path=log_path)
-                if self._UUU_PERMISSION_RE.search(clean_stdout):
-                    raise ProvisioningError("OS Permission Denied! You must either run pytest with 'sudo' or install the NXP udev rules so your user can access the USB device.")
-                raise ProvisioningError(f'uuu lost USB sync (Code {process.returncode}).')
-            if self._UUU_FAIL_RE.search(clean_stdout) or not self._UUU_SUCCESS_RE.search(clean_stdout):
-                log_path = process.export_log(Path('/tmp/mes_artifacts'))
-                logger.critical('tezi_fatal_uuu_falsely_exited_0_payload_never_executed_trace_saved_to_log_path', log_path=log_path)
-                raise ProvisioningError("uuu script failed to execute fully. Missing 'Done' confirmation.")
-            
-            logger.info('tezi_flash_successfully_pushed_to_soc_ram_in_duration_s_s', duration_s=process.duration_s)
-            
-            # Delegate strap-release to the FSM's RecoveryStrategy.  GPIO-automated
-            # stations are a no-op; manual-jumper stations show the operator prompt.
-            if fsm is not None:
-                self._invoke_release_recovery(fsm)
-        except ProcessTimeoutError:
-            raise ProvisioningError(f'uuu execution timed out after {self.flash_timeout_s}s! USB EMI reset?')
-        except ProcessExecutionError as e:
-            err_msg = f'Failed to execute uuu command: {e}'
-            logger.critical('fatal_err_msg', err_msg=err_msg)
-            raise ProvisioningError(err_msg)
-            
+            logger.info('waiting_up_to_wait_for_recovery_s_s_for_dut_to_enter_recovery_mode_target_str', wait_for_recovery_s=self.wait_for_recovery_s, target_str=target_str)
+            t_wait_start = time.perf_counter()
+            device_found = False
+            while time.perf_counter() - t_wait_start < self.wait_for_recovery_s:
+                logger.debug('[TEZI] Polling USB bus for NXP BootROM...')
+                if self._is_device_in_recovery():
+                    device_found = True
+                    break
+                try:
+                    time.sleep(0.5)  # Fast poll to snap execution instantly
+                except KeyboardInterrupt:
+                    raise ProvisioningError("USB polling interrupted by operator (Ctrl+C).")
+            if not device_found:
+                err_msg = f'Timeout waiting for USB Recovery mode{target_str}. Is the boot jumper set?'
+                logger.critical('fatal_err_msg', err_msg=err_msg)
+                raise ProvisioningError(err_msg)
+
+            logger.info('dut_detected_injecting_tezi_payload_from_name', name=tezi_dir.name)
+
+            try:
+                res_lsusb = subprocess.run(['lsusb'], capture_output=True, text=True, timeout=5)
+                if "0451:6165" in res_lsusb.stdout:
+                    self._run_ti_dfu_sequence(tezi_dir)
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+
+            # Execute uuu
+            import shutil
+            sys_uuu = shutil.which('uuu')
+            local_uuu = tezi_dir / 'uuu'
+            uuu_cmd = sys_uuu if sys_uuu else (str(local_uuu.absolute()) if local_uuu.exists() else 'uuu')
+            cmd = [uuu_cmd, '-v']
+            if self.usb_path:
+                cmd.extend(['-m', self.usb_path])
+            cmd.append(str(tezi_dir.absolute()))
+            try:
+                process = LiveProcess(cmd, self.flash_timeout_s, logger).execute()
+                clean_stdout = re.sub(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])', '', process.stdout)
+                logger.debug(f"UUU Output:\n{clean_stdout}")
+
+                if process.returncode != 0:
+                    try:
+                        log_path = process.export_log(Path('/tmp/mes_artifacts'))
+                    except OSError:
+                        log_path = None
+                    logger.critical('tezi_fatal_uuu_rejected_the_payload_code_returncode_trace_saved_to_log_path', returncode=process.returncode, log_path=log_path)
+                    if self._UUU_PERMISSION_RE.search(clean_stdout):
+                        raise ProvisioningError("OS Permission Denied! You must either run pytest with 'sudo' or install the NXP udev rules so your user can access the USB device.")
+                    raise ProvisioningError(f'uuu lost USB sync (Code {process.returncode}).')
+                if self._UUU_FAIL_RE.search(clean_stdout) or not self._UUU_SUCCESS_RE.search(clean_stdout):
+                    try:
+                        log_path = process.export_log(Path('/tmp/mes_artifacts'))
+                    except OSError:
+                        log_path = None
+                    logger.critical('tezi_fatal_uuu_falsely_exited_0_payload_never_executed_trace_saved_to_log_path', log_path=log_path)
+                    raise ProvisioningError("uuu script failed to execute fully. Missing 'Done' confirmation.")
+
+                logger.info('tezi_flash_successfully_pushed_to_soc_ram_in_duration_s_s', duration_s=process.duration_s)
+
+                if fsm is not None:
+                    self._invoke_release_recovery(fsm)
+            except ProcessTimeoutError:
+                raise ProvisioningError(f'uuu execution timed out after {self.flash_timeout_s}s! USB EMI reset?')
+            except ProcessExecutionError as e:
+                err_msg = f'Failed to execute uuu command: {e}'
+                logger.critical('fatal_err_msg', err_msg=err_msg)
+                raise ProvisioningError(err_msg)
+        finally:
+            if watchdog and hasattr(watchdog, 'unmute') and not was_muted:
+                watchdog.unmute()
+
         if serial_client:
             logger.info('[TEZI] Waiting for TEZI OS shell to begin live log tailing...')
             if not serial_client.is_connected:
@@ -262,8 +284,8 @@ class UuuTeziProvisioner(BaseProvisioner):
             try:
                 # Subscribe via the pub/sub multiplexer so UartKernelWatchdog continues
                 # to receive every byte concurrently (zero data loss, no race window).
+                from pytest_mes_core.events import BootDataReceived, PanicDetected, PromptDetected
                 from pytest_mes_core.state_machine import UartEventStream
-                from pytest_mes_core.events import PromptDetected, PanicDetected, BootDataReceived
                 from pytest_mes_core.transports.constants import ANSI_ESCAPE_B, PANIC_PATTERN_B
 
                 stream = UartEventStream(
@@ -286,7 +308,7 @@ class UuuTeziProvisioner(BaseProvisioner):
                 missing_part2 = _MEDIA_CHECK_TOKEN_MISSING[split_missing:]
                 shell_missing = f'"{missing_part1}""{missing_part2}"'.encode()
                 prompts = {
-                    # TEZI shell acquired — inject the TX health probe
+                    # TEZI shell acquired -- inject the TX health probe
                     "tezi_shell_hash": b"~ #",
                     "tezi_shell_root": b"root@",
                     "tezi_shell_slash": b"/ #",
@@ -297,7 +319,7 @@ class UuuTeziProvisioner(BaseProvisioner):
                     "success_prompt": success_prompt.encode() if success_prompt else b"login:",
                     # Fallback: if the board reboots from TEZI and reaches the
                     # eMMC OS login prompt, that is conclusive proof the flash
-                    # succeeded — even when tezi.log was never tailed.
+                    # succeeded -- even when tezi.log was never tailed.
                     "post_install_login": b"login:",
                 }
                 tail_sent = False
@@ -339,8 +361,8 @@ class UuuTeziProvisioner(BaseProvisioner):
                     if _tx_probe_sent and not _tx_verified and time.perf_counter() > _tx_probe_deadline:
                         logger.error(
                             '[TEZI] TX health check FAILED: echo probe not returned after 10 s. '
-                            'Host→DUT UART TX line may be broken or disconnected. '
-                            'Continuing in RX-only mode — relying on login: prompt fallback.'
+                            'Host->DUT UART TX line may be broken or disconnected. '
+                            'Continuing in RX-only mode -- relying on login: prompt fallback.'
                         )
                         _tx_verified = True  # stop checking
                         tail_sent = True     # skip tail, rely on post_install_login
@@ -352,7 +374,7 @@ class UuuTeziProvisioner(BaseProvisioner):
                     if not tail_sent and not _tx_probe_sent and time.perf_counter() > _shell_fallback_deadline:
                         logger.warning(
                             '[TEZI] TEZI shell not detected within 15 s. '
-                            'Proceeding to RX-only mode — relying on login: prompt fallback.'
+                            'Proceeding to RX-only mode -- relying on login: prompt fallback.'
                         )
                         tail_sent = True
 
@@ -360,7 +382,7 @@ class UuuTeziProvisioner(BaseProvisioner):
                         if event.prompt_type in ("tezi_shell_hash", "tezi_shell_root", "tezi_shell_slash"):
                             if not tail_sent and not _tx_probe_sent:
                                 # Step 1: Verify TX link before sending commands.
-                                # A broken host→DUT wire silently swallows everything.
+                                # A broken host->DUT wire silently swallows everything.
                                 logger.info('[TEZI] TEZI Shell detected. Probing TX health...')
                                 try:
                                     serial_client.raw_write(f'echo {_TX_PROBE_TOKEN}\n'.encode())
@@ -371,13 +393,13 @@ class UuuTeziProvisioner(BaseProvisioner):
                                     tail_sent = True  # skip tail, rely on RX-only fallback
                         elif event.prompt_type in ("success_installed", "success_rebooting", "post_install_login"):
                             # These three signatures are conclusive proof of a successful
-                            # flash whenever they appear — they cannot occur pre-install
-                            # (the stream was flushed at open()) — so they are trusted
+                            # flash whenever they appear -- they cannot occur pre-install
+                            # (the stream was flushed at open()) -- so they are trusted
                             # even if seen before tail_sent is set.
                             return _report_flash_success()
                         elif event.prompt_type == "success_prompt":
                             if not tail_sent:
-                                # Generic caller-supplied pattern (default "login:") — only
+                                # Generic caller-supplied pattern (default "login:") -- only
                                 # trusted once we're actively tailing tezi.log, otherwise a
                                 # stray pre-install login prompt could be mistaken for success.
                                 continue
@@ -454,5 +476,5 @@ class UuuTeziProvisioner(BaseProvisioner):
                 except Exception as e:
                     logger.warning('failed_to_disconnect_serial_client_in_tezi_provision', error=str(e))
 
-        # No serial_client supplied — uuu exit code 0 is sufficient proof of success.
+        # No serial_client supplied -- uuu exit code 0 is sufficient proof of success.
         return True

@@ -1,9 +1,8 @@
-import anyio
-import functools
-import pytest
-from unittest.mock import MagicMock, MagicMock
-from pytest_mes_core.transports.base import CommandResult
+from unittest.mock import MagicMock
+
 from pytest_mes_core.protocols.boot_env import UBootShell
+from pytest_mes_core.transports.base import CommandResult
+
 
 def test_uboot_get_var():
     dut = MagicMock()

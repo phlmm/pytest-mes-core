@@ -1,7 +1,10 @@
 import struct
+import time
+from typing import Callable, ClassVar, Optional, Type, TypeVar
+
 import structlog
-from typing import Optional, Callable, Type, TypeVar, ClassVar
 from pydantic import BaseModel
+
 from .base import RpcClientBase
 
 logger = structlog.get_logger('mes_core.protocols.rpc.mcu')
@@ -59,22 +62,23 @@ class CobsFramer:
     def decode(data: bytes) -> bytes:
         decoded = bytearray()
         i = 0
-        while i < len(data):
+        n = len(data)
+        while i < n:
             code = data[i]
             if code == 0:
                 break
             i += 1
-            for _ in range(1, code):
-                if i < len(data):
-                    decoded.append(data[i])
-                    i += 1
-            if code < 255 and i < len(data):
+            if i + (code - 1) > n:
+                raise ValueError("Truncated COBS frame")
+            decoded.extend(data[i:i + (code - 1)])
+            i += code - 1
+            if code < 255 and i < n and data[i] != 0:
                 decoded.append(0x00)
         return bytes(decoded)
 
 class McuRpcClient(RpcClientBase):
     """
-    Async RPC Client for bare-metal MCUs.
+    RPC Client for bare-metal MCUs.
     Sends framed binary requests (Method ID + Payload) and awaits a framed response.
     Packet Structure: [Method ID: uint16] [Payload Length: uint16] [Payload: bytes] [Checksum: uint16]
     """
@@ -84,41 +88,57 @@ class McuRpcClient(RpcClientBase):
         self.timeout_s = timeout_s
 
     def _call_raw(self, method_id: int, payload: bytes) -> Optional[bytes]:
-        
         length = len(payload)
         header = struct.pack("<HH", method_id, length)
         packet = header + payload
         checksum = sum(packet) & 0xFFFF
         packet += struct.pack("<H", checksum)
-        
+
         framed = CobsFramer.encode(packet)
         self.tx_func(framed)
-        
+
         response_buffer = bytearray()
-        import time
+        got_terminator = False
         t0 = time.perf_counter()
         while time.perf_counter() - t0 < self.timeout_s:
-                chunk = self.rx_func(1)
-                if not chunk:
-                    import time; time.sleep(0.01)
+            chunk = self.rx_func(1)
+            if not chunk:
+                time.sleep(0.01)
+                continue
+            zero_idx = chunk.find(0)
+            if zero_idx != -1:
+                if not response_buffer and zero_idx == 0:
+                    rest = chunk[1:]
+                    if not rest:
+                        continue
+                    zero_idx = rest.find(0)
+                    if zero_idx != -1:
+                        response_buffer.extend(rest[:zero_idx + 1])
+                        got_terminator = True
+                        break
+                    response_buffer.extend(rest)
                     continue
-                response_buffer.extend(chunk)
-                if chunk[0] == 0x00:
-                    break
-                    
-        if time.perf_counter() - t0 >= self.timeout_s:
+                response_buffer.extend(chunk[:zero_idx + 1])
+                got_terminator = True
+                break
+            response_buffer.extend(chunk)
+
+        if not got_terminator:
             logger.error("rpc_call_timed_out", method_id=method_id)
             return None
-            
+
         try:
-            unframed = CobsFramer.decode(bytes(response_buffer[:-1])) 
+            unframed = CobsFramer.decode(bytes(response_buffer[:-1]))
             if len(unframed) < 6:
                 logger.error("rpc_response_malformed_too_short")
                 return None
             rx_method, rx_len = struct.unpack("<HH", unframed[:4])
             rx_payload = unframed[4:-2]
             rx_crc = struct.unpack("<H", unframed[-2:])[0]
-            
+
+            if len(rx_payload) != rx_len:
+                logger.error("rpc_length_mismatch", expected=rx_len, got=len(rx_payload))
+                return None
             calc_crc = sum(unframed[:-2]) & 0xFFFF
             if rx_crc != calc_crc:
                 logger.error("rpc_crc_mismatch", expected=calc_crc, got=rx_crc)

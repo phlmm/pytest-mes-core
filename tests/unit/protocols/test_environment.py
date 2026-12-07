@@ -1,7 +1,8 @@
-import pytest
 from unittest.mock import MagicMock
+
 from pytest_mes_core.protocols.environment import EnvironmentValidator
 from pytest_mes_core.transports import CommandResult, TransportTimeoutError
+
 
 def test_verify_dependencies_all_present():
     mock_dut = MagicMock()

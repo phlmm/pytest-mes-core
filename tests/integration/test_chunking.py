@@ -1,8 +1,10 @@
 # tests/integration/test_chunking.py
 import time
-from pytest_mes_core.transports.chunking import HostSideBuffer
+
 from pytest_mes_core.transports.base import CommandResult, TransportConnectionError
+from pytest_mes_core.transports.chunking import HostSideBuffer
 from tests.mocks.virtual_transport import MockTransport
+
 
 class ShatteringTransport(MockTransport):
     """A Digital Twin that simulates a Toradex board dying mid-transfer."""

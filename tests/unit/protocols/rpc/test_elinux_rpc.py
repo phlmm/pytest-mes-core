@@ -1,8 +1,10 @@
-import anyio
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 from pydantic import BaseModel
+
 from pytest_mes_core.protocols.rpc.elinux import ELinuxJsonRpcClient
+
 
 class DummyLinuxRequest(BaseModel):
     action: str

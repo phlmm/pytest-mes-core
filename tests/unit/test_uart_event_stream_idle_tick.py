@@ -6,11 +6,14 @@ now emit a local-only IdleTick roughly once per second of RX silence so
 those deadline checks keep running even when nothing is ever received.
 """
 import queue
-import pytest
 from unittest.mock import MagicMock
-from pytest_mes_core.state_machine import UartEventStream
+
+import pytest
+
 from pytest_mes_core.events import IdleTick
+from pytest_mes_core.state_machine import UartEventStream
 from pytest_mes_core.transports.constants import ANSI_ESCAPE_B, PANIC_PATTERN_B
+
 
 def _silent_serial() -> MagicMock:
     """A serial stub whose subscribe() queue never receives anything."""

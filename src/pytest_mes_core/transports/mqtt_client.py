@@ -1,10 +1,11 @@
-import queue
-import time
-import threading
-import uuid
 import json
-import structlog
+import queue
+import threading
+import time
+from typing import Any
+
 import paho.mqtt.client as mqtt
+import structlog
 
 from pytest_mes_core.config.protocols import HostMqttConfig
 from pytest_mes_core.transports.base import CommandResult, TransportConnectionError, TransportTimeoutError
@@ -25,13 +26,30 @@ class MqttClient:
             self._client.username_pw_set(self.cfg.username, password)
 
         if self.cfg.tls:
-            import ssl
             import os
-            
-            ca_certs = self.cfg.ca_cert_path if self.cfg.ca_cert_path and os.path.exists(self.cfg.ca_cert_path) else None
-            certfile = self.cfg.client_cert_path if self.cfg.client_cert_path and os.path.exists(self.cfg.client_cert_path) else None
-            keyfile = self.cfg.client_key_path if self.cfg.client_key_path and os.path.exists(self.cfg.client_key_path) else None
-            
+            import ssl
+
+            ca_certs = None
+            if self.cfg.ca_cert_path:
+                if os.path.exists(self.cfg.ca_cert_path):
+                    ca_certs = self.cfg.ca_cert_path
+                else:
+                    logger.warning("mqtt_tls_file_missing", field="ca_cert_path", path=self.cfg.ca_cert_path)
+
+            certfile = None
+            if self.cfg.client_cert_path:
+                if os.path.exists(self.cfg.client_cert_path):
+                    certfile = self.cfg.client_cert_path
+                else:
+                    logger.warning("mqtt_tls_file_missing", field="client_cert_path", path=self.cfg.client_cert_path)
+
+            keyfile = None
+            if self.cfg.client_key_path:
+                if os.path.exists(self.cfg.client_key_path):
+                    keyfile = self.cfg.client_key_path
+                else:
+                    logger.warning("mqtt_tls_file_missing", field="client_key_path", path=self.cfg.client_key_path)
+
             if not ca_certs and os.path.exists("/etc/ssl/certs/ca-certificates.crt"):
                 ca_certs = "/etc/ssl/certs/ca-certificates.crt"
 
@@ -45,7 +63,7 @@ class MqttClient:
         self._connected_event = threading.Event()
         self._subscribers = []
         self._sub_lock = threading.Lock()
-        
+
         import logging
         self._client.enable_logger(logging.getLogger("paho.mqtt"))
         self._client.on_connect = self._on_connect
@@ -125,7 +143,7 @@ class MqttClient:
             logger.debug("mqtt_tx", topic=self.cfg.publish_topic, payload=line, retain=retain)
         else:
             logger.debug("mqtt_tx", topic=self.cfg.publish_topic, payload="********", retain=retain)
-        
+
         info = self._client.publish(self.cfg.publish_topic, line.encode('utf-8'), qos=qos, retain=retain)
         info.wait_for_publish(timeout=2.0)
         if not info.is_published():
@@ -148,21 +166,21 @@ class MqttClient:
                     except queue.Empty:
                         break
 
-    def safe_run(self, cmd: str, timeout_s: float = 30.0, check_exit_code: bool = False, auto_retry: bool = False, **kwargs) -> CommandResult:
+    def safe_run(self, cmd: str, timeout_s: float = 30.0, check_exit_code: bool = False, auto_retry: bool = False, **kwargs: Any) -> CommandResult:
         if not self.is_connected:
             raise TransportConnectionError("MQTT is disconnected")
-            
+
+        sensitive = bool(kwargs.pop("sensitive", False))
+        log_cmd = "********" if sensitive else cmd
         q = self.subscribe(maxsize=0)
-        self.flush_buffers()
-        
+
         t0 = time.perf_counter()
-        self.write_line(cmd)
-        
         stdout_chunks = []
         t_end = time.perf_counter() + timeout_s
         got_first = False
-        
+
         try:
+            self.write_line(cmd, sensitive=sensitive)
             while time.perf_counter() < t_end:
                 try:
                     wait_time = 0.5 if got_first else max(0.005, min(0.1, t_end - time.perf_counter()))
@@ -172,13 +190,13 @@ class MqttClient:
                 except queue.Empty:
                     if got_first:
                         break
-            
+
             duration = round(time.perf_counter() - t0, 3)
             stdout_clean = "".join(stdout_chunks).strip()
-            
+
             if not got_first:
-                raise TransportTimeoutError(f"MQTT Command '{cmd}' timed out after {timeout_s}s waiting for response")
-                
+                raise TransportTimeoutError(f"MQTT Command '{log_cmd}' timed out after {timeout_s}s waiting for response")
+
             result = CommandResult(command=cmd, stdout=stdout_clean, stderr='', exited=0, ok=True, duration_s=duration)
             return result
         finally:
@@ -201,7 +219,7 @@ class MqttClient:
                     payload_str = chunk.decode('utf-8', errors='replace')
                     try:
                         data = json.loads(payload_str)
-                        if data.get("eventCode") == event_code:
+                        if isinstance(data, dict) and data.get("eventCode") == event_code:
                             return data
                     except json.JSONDecodeError:
                         pass

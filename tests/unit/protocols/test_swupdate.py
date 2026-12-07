@@ -1,7 +1,10 @@
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
+
 from pytest_mes_core.protocols.swupdate import SWUpdateValidator
 from pytest_mes_core.transports import CommandResult
+
 
 def test_swupdate_pre_flight_checks():
     mock_dut = MagicMock()
@@ -44,12 +47,12 @@ def test_swupdate_verify_partition_flip_success():
 
     def boot_to_os_side_effect():
         mock_fsm.context.active_rootfs = '/dev/mmcblk0p3'
-    mock_fsm.machine.boot_to_os.side_effect = boot_to_os_side_effect
+    mock_fsm.boot_to_os.side_effect = boot_to_os_side_effect
     mock_dut.safe_run.return_value = CommandResult(command='swupdate', ok=True, exited=0, stdout='Testing', stderr='', duration_s=0.1)
     validator = SWUpdateValidator(mock_dut, mock_fsm)
     validator.verify_partition_flip(original_rootfs)
-    mock_fsm.machine.mark_dirty.assert_called_once()
-    mock_fsm.machine.boot_to_os.assert_called_once()
+    mock_fsm.mark_dirty.assert_called_once()
+    mock_fsm.boot_to_os.assert_called_once()
     mock_dut.safe_run.assert_any_call('fw_setenv upgrade_available 0', timeout_s=3.0, check_exit_code=False)
     mock_dut.safe_run.assert_any_call('fw_setenv bootcount 0', timeout_s=3.0, check_exit_code=False)
 
@@ -60,7 +63,7 @@ def test_swupdate_verify_partition_flip_revert():
 
     def boot_to_os_side_effect():
         mock_fsm.context.active_rootfs = '/dev/mmcblk0p2'
-    mock_fsm.machine.boot_to_os.side_effect = boot_to_os_side_effect
+    mock_fsm.boot_to_os.side_effect = boot_to_os_side_effect
     validator = SWUpdateValidator(mock_dut, mock_fsm)
     with pytest.raises(RuntimeError, match='The update was rejected by U-Boot'):
         validator.verify_partition_flip(original_rootfs)

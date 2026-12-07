@@ -1,27 +1,62 @@
-import structlog
 import sys
 import tomllib
-import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Type, TypeVar
+
+import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from pytest_mes_core.config.base import StationMetaConfig, TelemetryConfig, StateMachineConfig, GitAuthConfig, MqttBearerOverrideConfig
-from pytest_mes_core.config.instruments import PsuVendorConfig, EStopConfig, JtagTargetConfig, PyOcdTargetConfig, ProbeRsTargetConfig, MicrochipIcpConfig, BootstrapConfig, UsbSdMuxConfig, TeziProvisioningConfig, BootProfilerConfig, HidScannerConfig
-from pytest_mes_core.config.protocols import EthernetConfig, CanConfig, UartConfig, I2cEepromConfig, MtdFlashConfig, BlockStorageConfig, EfuseConfig, IioAdcConfig, IioDacConfig, GpioEdgeConfig, GpioLedConfig, GpioLoopbackConfig, SshTargetConfig, HostCanConfig, HostSerialConfig, SysfsPollerConfig, ExecutableConfig, MmioConfig, TimeSyncConfig, UsbStorageConfig, HostMqttConfig, UdpDiagnosticConfig
+
+from pytest_mes_core.config.base import (
+    GitAuthConfig,
+    MqttBearerOverrideConfig,
+    StateMachineConfig,
+    StationMetaConfig,
+    TelemetryConfig,
+)
+from pytest_mes_core.config.instruments import (
+    BootProfilerConfig,
+    BootstrapConfig,
+    EStopConfig,
+    HidScannerConfig,
+    JtagTargetConfig,
+    MicrochipIcpConfig,
+    ProbeRsTargetConfig,
+    PsuVendorConfig,
+    PyOcdTargetConfig,
+    TeziProvisioningConfig,
+    UsbSdMuxConfig,
+)
+from pytest_mes_core.config.protocols import (
+    BlockStorageConfig,
+    CanConfig,
+    EfuseConfig,
+    EthernetConfig,
+    ExecutableConfig,
+    GpioEdgeConfig,
+    GpioLedConfig,
+    GpioLoopbackConfig,
+    HostCanConfig,
+    HostMqttConfig,
+    HostSerialConfig,
+    I2cEepromConfig,
+    IioAdcConfig,
+    IioDacConfig,
+    MmioConfig,
+    MtdFlashConfig,
+    SshTargetConfig,
+    SysfsPollerConfig,
+    TimeSyncConfig,
+    UartConfig,
+    UdpDiagnosticConfig,
+    UsbStorageConfig,
+)
+
 logger = structlog.get_logger('mes_core.config')
 T = TypeVar('T', bound=BaseModel)
 
 class StationEnvironment(BaseModel):
     """The Indisputable Hardware BOM."""
     model_config = ConfigDict(extra='forbid')
-    def get(self, key: str, default=None):
-        """Dict-like access for backward compatibility.
-
-        Allows code such as ``station_cfg.get('probe_rs_chip', 'STM32H563ZITx')``
-        to retrieve attributes from the Pydantic model. If the attribute does not
-        exist, ``default`` is returned.
-        """
-        return getattr(self, key, default)
     station_meta: StationMetaConfig
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     git_auth: Optional[GitAuthConfig] = None
@@ -81,9 +116,14 @@ def load_toml_config(filepath: Path, config_model: Type[T]) -> T:
         print('=' * 60)
         for err in e.errors():
             location = ' -> '.join(map(str, err['loc']))
+            raw_input = err.get('input', 'N/A')
+            is_sensitive = isinstance(raw_input, dict) or any(
+                k in location.lower() for k in ('password', 'token', 'secret', 'key')
+            )
+            display_input = '<redacted>' if is_sensitive else raw_input
             print(f'Location : [{location}]')
             print(f"Error    : {err['msg']}")
-            print(f"Input    : {err.get('input', 'N/A')}")
+            print(f'Input    : {display_input}')
             print('-' * 60)
         print('Please correct the TOML configuration and restart the test session.\n')
         sys.exit(1)

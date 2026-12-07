@@ -1,7 +1,10 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
+
 from pytest_mes_core.config import KeysightPsuConfig
-from pytest_mes_core.instruments.power_supplies import ScpiPowerSupply, SafePowerController, InstrumentShortCircuitError
+from pytest_mes_core.instruments.power_supplies import InstrumentShortCircuitError, SafePowerController, ScpiPowerSupply
+
 
 @patch('pytest_mes_core.instruments.power_supplies.pyvisa.ResourceManager')
 @patch('pytest_mes_core.instruments.power_supplies.time.sleep')

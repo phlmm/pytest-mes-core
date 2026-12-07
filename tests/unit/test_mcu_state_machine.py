@@ -1,6 +1,7 @@
-import pytest
 from unittest.mock import MagicMock
+
 from pytest_mes_core.mcu_state_machine import BareMetalStateMachine, McuState
+
 
 def test_bare_metal_fsm_initial_state():
     fsm = BareMetalStateMachine()

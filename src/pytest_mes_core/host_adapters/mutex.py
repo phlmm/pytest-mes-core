@@ -1,8 +1,14 @@
-import structlog
+import os
+import re
+import tempfile
 import time
-import logging
 from contextlib import contextmanager
-from typing import Iterator, Any
+from typing import Any, Iterator
+
+import structlog
+
+from pytest_mes_core.host_adapters.base import HostAdapterError
+
 
 class _DummyFcntl:
     LOCK_EX: int = 2
@@ -18,7 +24,6 @@ try:
 except ImportError:
     HAS_FCNTL = False
     fcntl = _DummyFcntl()
-from pytest_mes_core.host_adapters.base import HostAdapterError
 logger = structlog.get_logger('mes_core.host_adapters.mutex')
 
 class HostMutexTimeoutError(HostAdapterError):
@@ -46,11 +51,25 @@ def hardware_mutex(resource_name: str, timeout_s: float=60.0) -> Iterator[None]:
         logger.warning('fcntl_not_available_on_this_os_hardware_lock_resource_name_bypassed_do_not_run_parallel_tests', resource_name=resource_name)
         yield
         return
-    lock_file = f'/tmp/mes_hw_{resource_name}.lock'
+    safe_name = re.sub(r'[^A-Za-z0-9._-]', '_', resource_name)
+    lock_dir = os.path.join(tempfile.gettempdir(), 'mes_locks')
+    try:
+        os.makedirs(lock_dir, mode=0o777, exist_ok=True)
+        try:
+            os.chmod(lock_dir, 0o777)
+        except OSError:
+            pass
+        lock_file = os.path.join(lock_dir, f'mes_hw_{safe_name}.lock')
+        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o666)
+    except PermissionError:
+        fallback_dir = os.path.join(tempfile.gettempdir(), f'mes_locks_{os.getuid()}')
+        os.makedirs(fallback_dir, mode=0o700, exist_ok=True)
+        lock_file = os.path.join(fallback_dir, f'mes_hw_{safe_name}.lock')
+        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
     logger.debug('attempting_to_acquire_os_lock_on_lock_file', lock_file=lock_file)
     t0 = time.perf_counter()
     waiting_logged = False
-    with open(lock_file, 'a') as f:
+    with os.fdopen(fd, 'r+') as f:
         while True:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -74,7 +93,3 @@ def hardware_mutex(resource_name: str, timeout_s: float=60.0) -> Iterator[None]:
         finally:
             logger.debug('zero_leakage_releasing_os_lock_on_resource_name', resource_name=resource_name)
             fcntl.flock(f, fcntl.LOCK_UN)
-
-import anyio
-from contextlib import asynccontextmanager
-from typing import AsyncIterator

@@ -1,6 +1,7 @@
 from pytest_mes_core.telemetry.base import StationContext, TestRecord
 from pytest_mes_core.telemetry.receipt_exporter import OperatorReceiptExporter
 
+
 def _make_context(**overrides):
     kwargs = dict(jig_id='JIG-1', operator_id='OP-1')
     kwargs.update(overrides)
@@ -36,3 +37,17 @@ def test_receipt_skipped_test_does_not_count_as_failed(tmp_path):
     body = receipt_files[0].read_text()
     assert 'Failed Tests : 0' in body
     assert 'Skipped Tests : 1' in body
+
+
+def test_receipt_exporter_deduplicates_hardware_retries(tmp_path):
+    exporter = OperatorReceiptExporter(base_log_dir=tmp_path)
+    exporter.start_session(_make_context())
+    exporter.emit_record(
+        TestRecord(test_name='test_flaky', passed=False, outcome='failed', iteration=1, context={'stress_loop_iteration': 1})
+    )
+    exporter.emit_record(
+        TestRecord(test_name='test_flaky', passed=True, outcome='passed', iteration=2, context={'stress_loop_iteration': 1})
+    )
+    assert exporter.total_tests == 1
+    assert exporter.failed_tests == 0
+    assert exporter.skipped_tests == 0

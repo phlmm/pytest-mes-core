@@ -1,6 +1,9 @@
-import pytest
 import logging
+
+import pytest
+
 from pytest_mes_core.utils.process import LiveProcess, ProcessTimeoutError
+
 
 def test_live_process_execution():
     logger = logging.getLogger('test')
@@ -53,3 +56,16 @@ def test_live_process_cwd(tmp_path):
     assert proc.returncode == 0
     assert str(test_subdir) in proc.stdout
     assert proc.to_dict()['cwd'] == str(test_subdir)
+
+
+def test_live_process_handles_invalid_utf8_bytes():
+    logger = logging.getLogger('test')
+    proc = LiveProcess(
+        cmd=['python3', '-c', 'import sys; sys.stdout.buffer.write(b"ok\\xff\\xfeline\\n")'],
+        timeout_s=5.0,
+        logger=logger,
+    )
+    proc.execute()
+    assert proc.returncode == 0
+    assert 'ok' in proc.stdout
+    assert 'line' in proc.stdout

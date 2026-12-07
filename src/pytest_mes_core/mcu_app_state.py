@@ -1,5 +1,3 @@
-from __future__ import annotations
-import functools
 """
 pytest_mes_core.mcu_app_state
 ==============================
@@ -50,6 +48,7 @@ automatically.  Tests can then gate on a target state::
     app_fsm.wait_for("APP_READY", timeout_s=30.0)
 """
 
+from __future__ import annotations
 
 import enum
 import time
@@ -83,7 +82,7 @@ class McuAppStateMachine:
 
     def __init__(self, initial_state: str = McuAppState.OFFLINE.value) -> None:
         self.logger = logger.bind(fsm="app")
-        self._state_timestamps: Dict[str, float] = {}
+        self._state_timestamps: Dict[str, float] = {initial_state: time.monotonic()}
         self._state_durations: Dict[str, float] = {}
 
         # Collect base + extension states
@@ -91,7 +90,7 @@ class McuAppStateMachine:
         all_states = base_states + self.extra_states()
 
         # LockedMachine: feed_event() is fed from foreign threads (MQTT/UDP
-        # callbacks per this module's docstring) — a plain Machine's internal
+        # callbacks per this module's docstring) -- a plain Machine's internal
         # transition bookkeeping is not thread-safe against concurrent triggers.
         self.machine = Machine(
             model=self,
@@ -142,10 +141,12 @@ class McuAppStateMachine:
     # Event ingestion (call these from test fixtures)
     # ------------------------------------------------------------------
 
-    def feed_event(self, trigger: str) -> bool:
+    def feed_event(self, trigger: Optional[str]) -> bool:
         """Attempt to fire a trigger. Returns True if the transition
         was accepted, False if it was invalid for the current state.
         """
+        if not trigger:
+            return False
         try:
             self.trigger(trigger)
             return True
@@ -178,11 +179,11 @@ class McuAppStateMachine:
         between polls (e.g. a fast boot chain) via the timestamp check.
         """
         t_start = time.monotonic()
-        if self.state == target_state:
+        if self.state == target_state or target_state in self._state_timestamps:
             return True
 
         while time.monotonic() - t_start < timeout_s:
-            if self.state == target_state or self._state_timestamps.get(target_state, -1.0) >= t_start:
+            if self.state == target_state or target_state in self._state_timestamps:
                 return True
             time.sleep(poll_interval_s)
         return False
@@ -214,13 +215,15 @@ class McuAppStateMachine:
         if old_entry is not None:
             self._state_durations[old_state] = self._state_durations.get(old_state, 0.0) + (now - old_entry)
 
-        self._state_timestamps[self.state] = now
-
         # Extract the name from the transition event object if present
         if hasattr(event, "event") and hasattr(event.event, "name"):
             trigger_name = event.event.name
         else:
             trigger_name = str(getattr(event, "event", event))
+
+        if trigger_name == "reset":
+            self._state_timestamps.clear()
+        self._state_timestamps[self.state] = now
 
         self.logger.info(
             "state_transition",
@@ -228,7 +231,7 @@ class McuAppStateMachine:
             trigger=trigger_name,
         )
 
-        from pytest_mes_core.events import bus, StateChanged
+        from pytest_mes_core.events import StateChanged, bus
         ev = StateChanged(
             fsm_name=self.__class__.__name__,
             old_state=event.transition.source,

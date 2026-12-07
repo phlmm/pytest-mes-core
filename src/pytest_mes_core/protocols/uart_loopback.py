@@ -1,10 +1,12 @@
-import structlog
-import logging
+import shlex
 import time
-import anyio
-from typing import List, Dict
-from pytest_mes_core.transports import DutTransport
+from typing import Dict, List
+
+import structlog
+
 from pytest_mes_core.host_adapters import HostPeripheralSerialAdapter
+from pytest_mes_core.transports import DutTransport
+
 logger = structlog.get_logger('mes_core.protocols.uart')
 
 class UartTopologyValidator:
@@ -25,7 +27,7 @@ class UartTopologyValidator:
             RuntimeError: If stty fails to configure the interface.
         """
         logger.info('configuring_target_interface_interface_baudrate_bps', interface=interface, baudrate=baudrate)
-        stty_cmd = f'stty -F {interface} {baudrate} raw -echo -echoe -echok -icrnl -onlcr clocal cread -crtscts'
+        stty_cmd = f'stty -F {shlex.quote(interface)} {int(baudrate)} raw -echo -echoe -echok -icrnl -onlcr clocal cread -crtscts'
         res = self.dut.safe_run(stty_cmd)
         if not res.ok:
             raise RuntimeError(f'Failed to configure {interface}: {res.stderr or res.stdout}')
@@ -41,9 +43,10 @@ class UartTopologyValidator:
             elif owner == 'dut':
                 clean_iface = iface.replace('/', '_')
                 log = f'/tmp/uart_rx{clean_iface}.log'
-                self.dut.safe_run('killall -9 cat')
-                self.dut.safe_run(f'rm -f {log}')
-                self.dut.safe_run(f"setsid sh -c 'cat {iface} > {log}' >/dev/null 2>&1 &")
+                pid_file = f'/tmp/uart_rx{clean_iface}.pid'
+                self.dut.safe_run(f'if [ -f {pid_file} ]; then kill -9 $(cat {pid_file}) 2>/dev/null || true; fi')
+                self.dut.safe_run(f'rm -f {log} {pid_file}')
+                self.dut.safe_run(f"setsid sh -c 'cat {shlex.quote(iface)} > {log}' >/dev/null 2>&1 & echo $! > {pid_file}")
         time.sleep(0.3)
         logger.debug('firing_tx_from_tx_node', tx_node=tx_node)
         tx_owner, tx_iface = tx_node.split(':')
@@ -51,7 +54,7 @@ class UartTopologyValidator:
             self.host_adapters[tx_iface].send(payload)
         elif tx_owner == 'dut':
             bash_hex = ''.join([f'\\x{b:02X}' for b in payload])
-            self.dut.safe_run(f"printf '{bash_hex}' > {tx_iface}")
+            self.dut.safe_run(f"printf '{bash_hex}' > {shlex.quote(tx_iface)}")
         all_passed = True
         for rx in rx_nodes:
             owner, iface = rx.split(':')
@@ -64,9 +67,12 @@ class UartTopologyValidator:
                     logger.info('rx_successfully_captured_hex_str', rx=rx, hex_str=hex_str)
             elif owner == 'dut':
                 time.sleep(0.5)
-                self.dut.safe_run('killall -9 cat')
                 clean_iface = iface.replace('/', '_')
-                res = self.dut.safe_run(f"""hexdump -v -e '/1 "%02X"' /tmp/uart_rx{clean_iface}.log""")
+                log = f'/tmp/uart_rx{clean_iface}.log'
+                pid_file = f'/tmp/uart_rx{clean_iface}.pid'
+                self.dut.safe_run(f'if [ -f {pid_file} ]; then kill -9 $(cat {pid_file}) 2>/dev/null || true; fi')
+                res = self.dut.safe_run(f"""hexdump -v -e '/1 "%02X"' {log}""")
+                self.dut.safe_run(f'rm -f {log} {pid_file}')
                 if hex_str not in res.stdout.upper():
                     logger.error('rx_failed_to_capture_hex_str_from_tx_node_hex_buffer_stdout', rx=rx, hex_str=hex_str, tx_node=tx_node, stdout=res.stdout)
                     all_passed = False

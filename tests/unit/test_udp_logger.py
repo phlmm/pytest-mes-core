@@ -9,12 +9,15 @@ Unit tests for AsyncUdpLogReceiver (Fix 8):
 """
 import collections
 import socket
-import time
 import threading
+import time
+
 import pytest
+
 from pytest_mes_core.config.protocols import UdpDiagnosticConfig
 from pytest_mes_core.transports.base import TransportTimeoutError
 from pytest_mes_core.transports.udp_logger import AsyncUdpLogReceiver
+
 
 def _free_udp_port() -> int:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -114,7 +117,7 @@ def test_end_to_end_live_udp_packet_matches_via_subscriber_stream():
     time.sleep(0.2)
     t = threading.Thread(target=send_packet_after_delay)
     t.start()
-    
+
     result = receiver.wait_for_regex('PANIC', 5.0)
     assert result == 'PANIC: oops'
     t.join()

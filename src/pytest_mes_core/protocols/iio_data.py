@@ -1,10 +1,10 @@
-import anyio
+from typing import Any, Dict
+
 import structlog
-import time
-import logging
-from typing import List, Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 from pytest_mes_core.protocols import ValidatorResult
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.iio')
 
 class IioAdcValidator:

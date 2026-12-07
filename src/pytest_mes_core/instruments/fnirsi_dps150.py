@@ -4,7 +4,7 @@
 # dependencies = ["pyserial"]
 # ///
 """
-FNIRSI DPS-150 Power Supply — Python API
+FNIRSI DPS-150 Power Supply -- Python API
 
 All register addresses, offsets, command bytes, and data formats are sourced
 directly from PROTOCOL.md (the canonical spec for this project).
@@ -18,23 +18,23 @@ from typing import Callable, Optional
 import serial
 
 # ---------------------------------------------------------------------------
-# Constants — §2 Packet Structure
+# Constants -- Sec. 2 Packet Structure
 # ---------------------------------------------------------------------------
-HEADER_TX = 0xF1  # host → device
-HEADER_RX = 0xF0  # device → host
+HEADER_TX = 0xF1  # host -> device
+HEADER_RX = 0xF0  # device -> host
 
-# §3 Command Categories
+# Sec. 3 Command Categories
 CMD_READ = 0xA1
 CMD_BAUD = 0xB0
 CMD_WRITE = 0xB1
-CMD_DFU = 0xC0  # enters firmware upgrade mode — NOT a normal restart
+CMD_DFU = 0xC0  # enters firmware upgrade mode -- NOT a normal restart
 CMD_SESSION = 0xC1
 
-# §5.1 Readable Registers
+# Sec. 5.1 Readable Registers
 REG_INPUT_VOLTAGE = 0xC0
 REG_VOLTAGE_SET = 0xC1
 REG_CURRENT_SET = 0xC2
-REG_OUTPUT_VIP = 0xC3  # 3×float32: V, I, P
+REG_OUTPUT_VIP = 0xC3  # 3x float32: V, I, P
 REG_TEMPERATURE = 0xC4
 REG_BRIGHTNESS = 0xD6
 REG_VOLUME = 0xD7
@@ -51,7 +51,7 @@ REG_MAX_VOLTAGE = 0xE2
 REG_MAX_CURRENT = 0xE3
 REG_ALL = 0xFF
 
-# §5.2 Writable Registers
+# Sec. 5.2 Writable Registers
 REG_W_VOLTAGE = 0xC1
 REG_W_CURRENT = 0xC2
 REG_W_OVP = 0xD1
@@ -64,52 +64,63 @@ REG_W_VOLUME = 0xD7
 REG_W_METERING = 0xD8
 REG_W_OUTPUT = 0xDB
 
-# §5.3 Preset Register Formula: voltage = 0xC3 + 2*n, current = 0xC3 + 2*n + 1
+# Sec. 5.3 Preset Register Formula: voltage = 0xC3 + 2*n, current = 0xC3 + 2*n + 1
 PRESET_REGS = [(0xC3 + 2 * n, 0xC3 + 2 * n + 1) for n in range(1, 7)]
 
-# §6 Protection Status Codes
+# Sec. 6 Protection Status Codes
 PROTECTION_NAMES = ["OK", "OVP", "OCP", "OPP", "OTP", "LVP", "REP"]
 
-# Default capabilities before device reports actual values (§7)
+# Default capabilities before device reports actual values (Sec. 7)
 DEFAULT_MAX_VOLTAGE = 24.0
 DEFAULT_MAX_CURRENT = 5.0
 
-# §4.5 Inter-Command Delay
+# Sec. 4.5 Inter-Command Delay
 CMD_DELAY = 0.05  # 50 ms
 
+# Sec. 4.2 Baud rate selection mapping
+BAUD_RATES: dict[int, int] = {9600: 1, 19200: 2, 38400: 3, 57600: 4, 115200: 5}
+
 
 # ---------------------------------------------------------------------------
-# Packet helpers — §2 Packet Structure
+# Packet helpers -- Sec. 2 Packet Structure
 # ---------------------------------------------------------------------------
 def build_packet(header: int, command: int, register: int, data: bytes = b"") -> bytes:
-    """Build a wire packet per §2: header | command | register | length | data | checksum."""
+    """Build a wire packet per Sec. 2: header | command | register | length | data | checksum."""
     length = len(data)
     checksum = (register + length + sum(data)) & 0xFF
     return bytes([header, command, register, length]) + data + bytes([checksum])
 
 
 def parse_responses(buf: bytes) -> list[bytes]:
-    """Split a receive buffer into individual packets per §10."""
+    """Split a receive buffer into valid HEADER_RX packets, resyncing past truncated bytes."""
     packets = []
     i = 0
-    while i < len(buf):
-        if i + 4 > len(buf):
+    n = len(buf)
+    while i + 5 <= n:
+        if buf[i] != HEADER_RX:
+            i += 1
+            continue
+        data_len = buf[i + 3]
+        pkt_len = 5 + data_len
+        if i + pkt_len > n:
             break
-        pkt_len = 5 + buf[i + 3]
-        if i + pkt_len > len(buf):
-            break
-        packets.append(buf[i : i + pkt_len])
+        pkt = buf[i : i + pkt_len]
+        expected_csum = (pkt[2] + data_len + sum(pkt[4:-1])) & 0xFF
+        if pkt[-1] != expected_csum:
+            i += 1
+            continue
+        packets.append(pkt)
         i += pkt_len
     return packets
 
 
 def parse_float(data: bytes, offset: int = 0) -> float:
-    """Extract IEEE 754 LE float32 per §8."""
+    """Extract IEEE 754 LE float32 per Sec. 8."""
     return struct.unpack_from("<f", data, offset)[0]
 
 
 def encode_float(value: float) -> bytes:
-    """Encode a float32 as IEEE 754 LE per §8."""
+    """Encode a float32 as IEEE 754 LE per Sec. 8."""
     return struct.pack("<f", value)
 
 
@@ -149,7 +160,7 @@ class DPS150:
         self._telemetry_thread: Optional[threading.Thread] = None
         self._telemetry_stop = threading.Event()
         self._telemetry_callback: Optional[Callable] = None
-        self._telemetry_lock = threading.Lock()
+        self._telemetry_lock = threading.RLock()
 
     # -- Properties ----------------------------------------------------------
 
@@ -185,26 +196,39 @@ class DPS150:
 
     # -- Low-level I/O -------------------------------------------------------
 
+    def _require_open_serial(self) -> serial.Serial:
+        if not self._ser or not self._ser.is_open:
+            raise IOError("DPS150 serial port is not connected")
+        return self._ser
+
     def _send(self, command: int, register: int, data: bytes = b""):
         """Send a packet and wait the inter-command delay."""
         pkt = build_packet(HEADER_TX, command, register, data)
-        self._ser.write(pkt)
-        time.sleep(CMD_DELAY)
+        with self._telemetry_lock:
+            ser = self._require_open_serial()
+            ser.write(pkt)
+            time.sleep(CMD_DELAY)
 
     def _drain(self) -> bytes:
         """Read all available bytes from the serial buffer."""
-        time.sleep(0.05)
-        data = self._ser.read(self._ser.in_waiting or 0)
-        return data
+        with self._telemetry_lock:
+            ser = self._require_open_serial()
+            time.sleep(0.05)
+            data = ser.read(ser.in_waiting or 0)
+            return data
 
     def _send_and_recv(self, command: int, register: int, data: bytes = b"",
                        wait: float = 0.2) -> bytes:
-        """Send a packet, wait, then read the response buffer."""
+        """Flush stale unsolicited telemetry, send a packet, wait, then read the response buffer."""
         pkt = build_packet(HEADER_TX, command, register, data)
-        self._ser.write(pkt)
-        time.sleep(wait)
-        resp = self._ser.read(self._ser.in_waiting or 256)
-        return resp
+        with self._telemetry_lock:
+            ser = self._require_open_serial()
+            if hasattr(ser, "reset_input_buffer"):
+                ser.reset_input_buffer()
+            ser.write(pkt)
+            time.sleep(wait)
+            resp = ser.read(ser.in_waiting or 256)
+            return resp
 
     def _find_response(self, buf: bytes, register: int) -> Optional[bytes]:
         """Find the first response packet matching a register in a buffer."""
@@ -229,100 +253,127 @@ class DPS150:
         """Write a single byte to a writable register."""
         self._send(CMD_WRITE, register, bytes([value & 0xFF]))
 
-    # -- Connection lifecycle (§4) -------------------------------------------
+    # -- Connection lifecycle (Sec. 4) -----------------------------------------
 
     def connect(self):
         """Open the serial port and initialize the device session.
 
-        Performs the full §4.2 initialization sequence:
+        Performs the full Sec. 4.2 initialization sequence:
         1. Open serial port with RTS asserted
         2. Session open handshake
         3. Set baud rate
         4. Read model, firmware, hardware version
         5. Read full state dump (caches max V/A and protection ceilings)
         """
+        if self._ser and self._ser.is_open:
+            self.disconnect()
+
         self._ser = serial.Serial(
             self._port, self._baud,
             bytesize=8, parity="N", stopbits=1,
-            timeout=1, rtscts=False,
+            timeout=1, rtscts=False, exclusive=True,
         )
-        self._ser.rts = True
-        time.sleep(0.1)
+        try:
+            self._ser.rts = True
+            time.sleep(0.1)
 
-        # Flush stale data
-        self._ser.read(self._ser.in_waiting or 0)
+            # Flush stale data
+            self._ser.read(self._ser.in_waiting or 0)
 
-        # §4.1 Session open
-        self._send_and_recv(CMD_SESSION, 0x00, b"\x01", wait=0.5)
+            # Sec. 4.1 Session open
+            self._send_and_recv(CMD_SESSION, 0x00, b"\x01", wait=0.5)
 
-        # Drain auto-pushed telemetry
-        time.sleep(0.3)
-        self._ser.read(self._ser.in_waiting or 0)
+            # Drain auto-pushed telemetry
+            time.sleep(0.3)
+            self._ser.read(self._ser.in_waiting or 0)
 
-        # §4.2 Set baud rate (index 5 = 115200)
-        self._send(CMD_BAUD, 0x00, b"\x05")
+            # Sec. 4.2 Set baud rate
+            baud_idx = BAUD_RATES.get(self._baud, 5)
+            self._send(CMD_BAUD, 0x00, bytes([baud_idx]))
 
-        # Read device info
-        self._model = self._read_string_register(REG_MODEL)
-        self._fw_version = self._read_string_register(REG_FW_VERSION)
-        self._hw_version = self._read_string_register(REG_HW_VERSION)
+            # Read device info
+            self._model = self._read_string_register(REG_MODEL)
+            self._fw_version = self._read_string_register(REG_FW_VERSION)
+            self._hw_version = self._read_string_register(REG_HW_VERSION)
 
-        # Read full state to cache capabilities and ceilings
-        state = self.read_state()
-        if state:
-            self._max_voltage = state.get("max_voltage", DEFAULT_MAX_VOLTAGE)
-            self._max_current = state.get("max_current", DEFAULT_MAX_CURRENT)
-            self._ovp_ceiling = state.get("ovp_ceiling", 0.0)
-            self._ocp_ceiling = state.get("ocp_ceiling", 0.0)
-            self._opp_ceiling = state.get("opp_ceiling", 0.0)
-            self._otp_ceiling = state.get("otp_ceiling", 0.0)
-            self._lvp_ceiling = state.get("lvp_ceiling", 0.0)
+            # Read full state to cache capabilities and ceilings
+            state = self.read_state()
+            if state:
+                self._max_voltage = state.get("max_voltage", DEFAULT_MAX_VOLTAGE)
+                self._max_current = state.get("max_current", DEFAULT_MAX_CURRENT)
+                self._ovp_ceiling = state.get("ovp_ceiling", 0.0)
+                self._ocp_ceiling = state.get("ocp_ceiling", 0.0)
+                self._opp_ceiling = state.get("opp_ceiling", 0.0)
+                self._otp_ceiling = state.get("otp_ceiling", 0.0)
+                self._lvp_ceiling = state.get("lvp_ceiling", 0.0)
+
+            # Drain auto-pushed telemetry continuously so the 4 KB OS TTY buffer
+            # never fills up and stalls/freezes the DPS-150 MCU on USB bulk-IN NAKs.
+            self.start_telemetry()
+        except BaseException:
+            if self._ser and self._ser.is_open:
+                try:
+                    self._ser.close()
+                except Exception:
+                    pass
+            self._ser = None
+            raise
 
     def disconnect(self):
         """Turn output off and close the session (safe shutdown)."""
-        if self._ser and self._ser.is_open:
-            self.stop_telemetry()
-            try:
-                self.output_off()
-            except Exception:
-                pass
-            try:
-                self._send_and_recv(CMD_SESSION, 0x00, b"\x00", wait=0.3)
-            except Exception:
-                pass
-            self._ser.close()
-        self._ser = None
+        self.stop_telemetry()
+        with self._telemetry_lock:
+            if self._ser and self._ser.is_open:
+                try:
+                    self.output_off()
+                except Exception:
+                    pass
+                try:
+                    self._send_and_recv(CMD_SESSION, 0x00, b"\x00", wait=0.3)
+                except Exception:
+                    pass
+                try:
+                    self._ser.close()
+                except Exception:
+                    pass
+            self._ser = None
+
+    def detach(self):
+        """Close the session without turning output off (CLI keep-output mode)."""
+        self.stop_telemetry()
+        with self._telemetry_lock:
+            if self._ser and self._ser.is_open:
+                try:
+                    self._send_and_recv(CMD_SESSION, 0x00, b"\x00", wait=0.3)
+                except Exception:
+                    pass
+                try:
+                    self._ser.close()
+                except Exception:
+                    pass
+            self._ser = None
 
     def close(self):
-        """Close the session without turning output off.
+        """Safely power off output and close the session."""
+        self.disconnect()
 
-        Use this when you want to detach from the device but leave it
-        running in its current state (e.g. CLI one-shot commands).
-        """
-        if self._ser and self._ser.is_open:
-            self.stop_telemetry()
-            try:
-                self._send_and_recv(CMD_SESSION, 0x00, b"\x00", wait=0.3)
-            except Exception:
-                pass
-            self._ser.close()
-        self._ser = None
-
-    # -- State reading (§7) --------------------------------------------------
+    # -- State reading (Sec. 7) ----------------------------------------------
 
     def read_state(self) -> Optional[dict]:
-        """Read the full state dump (register 0xFF, §7).
+        """Read the full state dump (register 0xFF, Sec. 7).
 
         Returns a dict with all 40 fields parsed from the 139-byte payload,
         or None if the read fails.
         """
-        resp = self._send_and_recv(CMD_READ, REG_ALL, b"\x00", wait=1.0)
+        with self._telemetry_lock:
+            ser = self._require_open_serial()
+            resp = self._send_and_recv(CMD_READ, REG_ALL, b"\x00", wait=1.0)
 
-        # The full dump is large; collect any additional bytes
-        time.sleep(0.3)
-        extra = self._ser.read(self._ser.in_waiting or 0)
-        if extra:
-            resp = resp + extra
+            # The full dump is large; collect any additional bytes
+            time.sleep(0.3)
+            extra = ser.read(ser.in_waiting or 0)
+            if extra:
+                resp = resp + extra
 
         pkt = self._find_response(resp, REG_ALL)
         if not pkt or len(pkt) < 20:
@@ -355,7 +406,7 @@ class DPS150:
             "lvp": parse_float(d, 92),
             "brightness": d[96],
             "volume": d[97],
-            "metering": "running" if d[98] == 0 else "stopped",
+            "metering": "running" if d[98] else "stopped",
             "ah_counter": parse_float(d, 99),
             "wh_counter": parse_float(d, 103),
             "output_on": bool(d[107]),
@@ -411,7 +462,7 @@ class DPS150:
             raise IOError("Failed to read state from device")
         return state["temperature"]
 
-    # -- Output control (§5.2) -----------------------------------------------
+    # -- Output control (Sec. 5.2) -------------------------------------------
 
     def set_voltage(self, volts: float):
         """Set the voltage setpoint. Validates against device max."""
@@ -430,7 +481,8 @@ class DPS150:
         self._write_float(REG_W_CURRENT, amps)
 
     def output_on(self):
-        """Enable the output."""
+        """Enable metering accumulation (Time / Ah / Wh) and turn output on."""
+        self.start_metering()
         self._write_byte(REG_W_OUTPUT, 1)
 
     def output_off(self):
@@ -448,12 +500,10 @@ class DPS150:
         self.set_current(amps)
 
     def measure_current(self) -> float:
-        state = self.read_state()
-        return state['output_current'] if state else 0.0
+        return self.read_current()
 
     def measure_voltage(self) -> float:
-        state = self.read_state()
-        return state['output_voltage'] if state else 0.0
+        return self.read_voltage()
 
     def read_live_values(self) -> tuple[float, float, float]:
         state = self.read_state()
@@ -477,7 +527,7 @@ class DPS150:
         self.set_current(amps)
         self.output_on()
 
-    # -- Protection thresholds (§5.2, validated against ceilings d36-d40) ----
+    # -- Protection thresholds (Sec. 5.2, validated against ceilings d36-d40)
 
     def set_ovp(self, volts: float):
         """Set over-voltage protection threshold."""
@@ -513,7 +563,7 @@ class DPS150:
         """Set over-temperature protection threshold."""
         if self._otp_ceiling > 0 and celsius > self._otp_ceiling:
             raise ValueError(
-                f"OTP {celsius:.1f}°C exceeds ceiling {self._otp_ceiling:.1f}°C"
+                f"OTP {celsius:.1f} degC exceeds ceiling {self._otp_ceiling:.1f} degC"
             )
         if celsius < 0:
             raise ValueError("OTP must be non-negative")
@@ -529,7 +579,7 @@ class DPS150:
             raise ValueError("LVP must be non-negative")
         self._write_float(REG_W_LVP, volts)
 
-    # -- Presets (§5.3) ------------------------------------------------------
+    # -- Presets (Sec. 5.3) --------------------------------------------------
 
     def set_preset(self, n: int, volts: float, amps: float):
         """Set preset M1-M6 (n=1..6)."""
@@ -554,7 +604,7 @@ class DPS150:
             raise IOError("Failed to read state from device")
         return state["presets"]
 
-    # -- Utilities (§5.2) ----------------------------------------------------
+    # -- Utilities (Sec. 5.2) ------------------------------------------------
 
     def set_brightness(self, level: int):
         """Set display brightness (0-255)."""
@@ -598,7 +648,7 @@ class DPS150:
     ) -> list[dict]:
         """Sweep voltage from start to stop, reading measurements at each step.
 
-        This is a PC-side automation feature (§11, "Current Scan"). The output is
+        This is a PC-side automation feature (Sec. 11, "Current Scan"). The output is
         enabled at the start and disabled at the end.
 
         Args:
@@ -678,7 +728,7 @@ class DPS150:
     ) -> list[dict]:
         """Sweep current from start to stop, reading measurements at each step.
 
-        This is a PC-side automation feature (§11, "Voltage Scan"). The output is
+        This is a PC-side automation feature (Sec. 11, "Voltage Scan"). The output is
         enabled at the start and disabled at the end.
 
         Args:
@@ -747,9 +797,9 @@ class DPS150:
 
         return results
 
-    # -- Telemetry (background thread) (§4.4) --------------------------------
+    # -- Telemetry (background thread) (Sec. 4.4) ----------------------------
 
-    def start_telemetry(self, callback: Callable):
+    def start_telemetry(self, callback: Optional[Callable] = None):
         """Start a background thread that reads auto-pushed telemetry.
 
         The callback receives a dict with parsed telemetry data. The dict keys
@@ -781,6 +831,7 @@ class DPS150:
 
     def _telemetry_loop(self):
         """Background loop that reads and dispatches telemetry packets."""
+        rx_buf = bytearray()
         while not self._telemetry_stop.is_set():
             try:
                 with self._telemetry_lock:
@@ -792,7 +843,16 @@ class DPS150:
                 break
 
             if data:
-                for pkt in parse_responses(data):
+                rx_buf.extend(data)
+                if len(rx_buf) > 4096:
+                    del rx_buf[:-2048]
+                pkts = parse_responses(bytes(rx_buf))
+                if pkts:
+                    last = pkts[-1]
+                    end_pos = bytes(rx_buf).rfind(last)
+                    if end_pos != -1:
+                        del rx_buf[: end_pos + len(last)]
+                for pkt in pkts:
                     parsed = self._parse_telemetry_packet(pkt)
                     if parsed and self._telemetry_callback:
                         try:
@@ -1066,7 +1126,7 @@ def _cli():
         sys.exit(1)
     finally:
         if args.command in KEEP_OUTPUT:
-            psu.close()
+            psu.detach()
         else:
             psu.disconnect()
 

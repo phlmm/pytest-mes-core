@@ -1,12 +1,13 @@
-import structlog
-import time
-import anyio
 import base64
-import logging
-from typing import Dict, Any
-from pytest_mes_core.transports import DutTransport
-from pytest_mes_core.protocols import ValidatorResult
+import time
+from typing import Any, Dict
+
+import structlog
+
 from pytest_mes_core.config import EfuseConfig
+from pytest_mes_core.protocols import ValidatorResult
+from pytest_mes_core.transports import DutTransport
+
 logger = structlog.get_logger('mes_core.protocols.efuse')
 
 class NvmemEfuseValidator:
@@ -32,8 +33,9 @@ class NvmemEfuseValidator:
         Raises:
             IOError: If the NVMEM read command fails or returns an unexpected number of bytes.
         """
+        offset_dec = int(offset_hex, 16)
         logger.debug('reading_num_bytes_bytes_from_nvmem_offset_offset_hex', num_bytes=num_bytes, offset_hex=offset_hex)
-        cmd = f"""hexdump -v -e '/1 "%02X"' -s {offset_hex} -n {num_bytes} {cfg.nvmem_path}"""
+        cmd = f"""hexdump -v -e '/1 "%02X"' -s {offset_dec} -n {num_bytes} {cfg.nvmem_path}"""
         res = dut.safe_run(cmd, timeout_s=5.0)
         if not res.ok:
             err_msg = f'NVMEM read failed: {res.stderr.strip()}'
@@ -63,7 +65,7 @@ class NvmemEfuseValidator:
             hex_payload: The data to burn, formatted as a hex string.
 
         Returns:
-            ValidatorResult: An object containing the validation outcome (passed/failed), 
+            ValidatorResult: An object containing the validation outcome (passed/failed),
                 captured metrics like burn duration, and contextual error/trace information.
         """
         hex_payload = hex_payload.replace(' ', '').replace('0x', '').upper()
@@ -79,6 +81,7 @@ class NvmemEfuseValidator:
             err_msg = f'UNALIGNED ACCESS: Offset {offset_hex} or Size {num_bytes} violates the 32-bit alignment constraint specified in the TOML!'
             logger.critical('fatal_err_msg', err_msg=err_msg)
             context_data['alignment_warning'] = True
+            return ValidatorResult(passed=False, error_msg=err_msg, context=context_data)
         try:
             current_val = cls.read_efuse(dut, cfg, offset_hex, num_bytes)
             context_data['pre_burn_state'] = current_val

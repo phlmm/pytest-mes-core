@@ -1,9 +1,11 @@
-import time
-import threading
 import queue
+import time
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, PropertyMock
+
 from pytest_mes_core.transports.watchdog import UartKernelWatchdog
+
 
 def _make_watchdog(is_connected: bool=True) -> tuple:
     """Returns (watchdog, mock_serial_client)."""
@@ -118,3 +120,30 @@ def test_watchdog_ignores_normal_boot_output():
     time.sleep(0.3)
     wd.stop()
     assert not wd.is_panicked()
+
+
+def test_watchdog_clears_rolling_window_after_panic():
+    """Watchdog must emit PanicDetected once and not re-trigger on benign bytes."""
+    from pytest_mes_core.events import PanicDetected, bus, hookimpl
+
+    wd, mock_client = _make_watchdog()
+    panics = []
+
+    class _Recorder:
+        @hookimpl
+        def on_uart_event(self, event):
+            if isinstance(event, PanicDetected):
+                panics.append(event)
+
+    rec = _Recorder()
+    bus.register(rec)
+    try:
+        mock_client.test_queue.put(b'Kernel panic - not syncing: Fatal test\n')
+        wd.start()
+        time.sleep(0.3)
+        mock_client.test_queue.put(b'normal trailing line\n')
+        time.sleep(0.7)
+        wd.stop()
+    finally:
+        bus.unregister(rec)
+    assert len(panics) == 1

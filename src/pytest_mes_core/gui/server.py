@@ -1,6 +1,7 @@
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
 from pytest_mes_core.gui.routers import runner, telemetry
 
 app = FastAPI(title="pytest-mes-core GUI Server", version="0.1.0")

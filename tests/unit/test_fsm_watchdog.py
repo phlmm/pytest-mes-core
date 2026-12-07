@@ -1,9 +1,12 @@
 import queue
-import pytest
-from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine, KernelPanicError
-from pytest_mes_core.config import StateMachineConfig
-from pytest_mes_core.transports import EphemeralSerialClient, EphemeralSSHClient
 from unittest.mock import MagicMock
+
+import pytest
+
+from pytest_mes_core.config import StateMachineConfig
+from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine, KernelPanicError
+from pytest_mes_core.transports import EphemeralSerialClient, EphemeralSSHClient
+
 
 @pytest.mark.anyio
 async def test_fsm_panic_watchdog_catches_hab_events():

@@ -1,10 +1,12 @@
-import functools
 'Unit tests for pytest_mes_core.mcu_app_state.McuAppStateMachine.\n\nCovers Fix 7: the waiter wake-up path is now poll-based (thread-safe by\nconstruction, no TOCTOU registration race) and state_durations reports\nactual durations instead of raw entry timestamps.\n'
 import threading
 import time
+
 import anyio
 import pytest
+
 from pytest_mes_core.mcu_app_state import McuAppStateMachine
+
 
 @pytest.mark.anyio
 async def test_async_wait_for_wakes_on_foreign_thread_transition():

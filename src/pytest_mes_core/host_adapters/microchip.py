@@ -1,9 +1,11 @@
-import structlog
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from contextlib import contextmanager
-from pytest_mes_core.host_adapters import BaseHostAdapter, HostAdapterError
-from pytest_mes_core.host_adapters import hardware_mutex, HostMutexTimeoutError
+
+import structlog
+
+from pytest_mes_core.host_adapters.base import BaseHostAdapter, HostAdapterError
+from pytest_mes_core.host_adapters.mutex import HostMutexTimeoutError, hardware_mutex
 
 logger = structlog.get_logger('mes_core.host_adapters.microchip')
 
@@ -76,7 +78,7 @@ class HostPickitAdapter(BaseHostAdapter):
                     tool_type=detected[0]['tool_type']
                 )
             elif len(detected) == 0:
-                if not serial_requested:
+                if serial_requested in ('', 'auto'):
                     raise HostAdapterError('No Microchip PICkit/ICD probes found on host USB bus and no tool_serial configured.')
                 self.tool_serial = serial_requested
             else:

@@ -1,9 +1,11 @@
 # tests/integration/test_mutex.py
-import time
 import multiprocessing
-import pytest
 import sys
-from pytest_mes_core.host_adapters.mutex import hardware_mutex, HostMutexTimeoutError
+import time
+
+import pytest
+
+from pytest_mes_core.host_adapters.mutex import hardware_mutex
 
 if sys.platform != "linux":
     pytest.skip("fcntl mutex tests require Linux", allow_module_level=True)

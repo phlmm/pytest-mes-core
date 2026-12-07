@@ -5,6 +5,8 @@ interface LogLine {
   id: number;
 }
 
+const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:8000/ws/telemetry';
+
 export default function TelemetryViewer() {
   const [logs, setLogs] = useState<LogLine[]>([]);
   const ws = useRef<WebSocket | null>(null);
@@ -13,7 +15,7 @@ export default function TelemetryViewer() {
 
   useEffect(() => {
     // Connect to FastAPI websocket
-    const socket = new WebSocket('ws://localhost:8000/ws/telemetry');
+    const socket = new WebSocket(WS_URL);
     ws.current = socket;
 
     socket.onmessage = (event) => {

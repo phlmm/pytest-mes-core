@@ -1,6 +1,7 @@
+import queue as _queue
 from dataclasses import dataclass
 from typing import Any, Protocol
-import queue as _queue
+
 
 # ==========================================
 # DOMAIN EXCEPTIONS

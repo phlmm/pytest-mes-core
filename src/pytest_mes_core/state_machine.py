@@ -1,23 +1,44 @@
 from __future__ import annotations
-import time
+
+import asyncio
+import logging
 import os
 import queue
-import socket
 import re
-import logging
-import functools
+import socket
+import time
 from abc import ABC, abstractmethod
-from typing import Dict, Optional, Pattern, Any, Callable, List, Generator
-from dataclasses import dataclass, field
-from transitions import EventData
 from enum import Enum, auto
-from tenacity import retry, stop_after_attempt, wait_fixed, before_sleep_log
-from pytest_mes_core.transports.constants import ANSI_ESCAPE_B, PANIC_PATTERN_B
-from pytest_mes_core.config import StateMachineConfig, BootProfilerConfig
+from typing import Any, Callable, Dict, Generator, List, Optional, Pattern
+
+import structlog
+from pydantic import BaseModel, Field
+from tenacity import before_sleep_log, retry, stop_after_attempt, wait_fixed
+from transitions import EventData
+
+from pytest_mes_core.config import BootProfilerConfig, StateMachineConfig
+from pytest_mes_core.events import (
+    AutobootWindowDetected,
+    BootDataReceived,
+    IdleTick,
+    MilestoneReached,
+    PanicDetected,
+    PromptDetected,
+    StateChanged,
+    UartEvent,
+    bus,
+)
 from pytest_mes_core.instruments import ScpiPowerSupply
-from pytest_mes_core.transports import EphemeralSerialClient, EphemeralSSHClient
-from pytest_mes_core.transports import TransportTimeoutError, TransportConnectionError, TransportError
 from pytest_mes_core.manifest import HardwareManifest
+from pytest_mes_core.transports import (
+    EphemeralSerialClient,
+    EphemeralSSHClient,
+    TransportConnectionError,
+    TransportError,
+    TransportTimeoutError,
+)
+from pytest_mes_core.transports.constants import ANSI_ESCAPE_B, PANIC_PATTERN_B
+
 try:
     from transitions.extensions import GraphMachine as Machine
     HAS_GRAPHVIZ = True
@@ -25,11 +46,12 @@ except ImportError:
     from transitions import Machine
     HAS_GRAPHVIZ = False
 
+logger = structlog.get_logger('mes_core.state_machine')
+
+
 def _is_headless() -> bool:
     """Check if we are running in a CI/CD headless environment."""
     return os.environ.get('CI', '').lower() in ('true', '1') or os.environ.get('MES_HEADLESS', '').lower() in ('true', '1')
-import structlog
-logger = structlog.get_logger('mes_core.state_machine')
 
 class StateMachineError(Exception):
     """Root exception for all FSM hardware lifecycle failures."""
@@ -46,7 +68,6 @@ class BootloaderTimeoutError(StateMachineError):
 class BootloaderSyncError(StateMachineError):
     """Raised when the echo sync command fails after prompt detection."""
     pass
-from pytest_mes_core.events import UartEvent, PromptDetected, AutobootWindowDetected, PanicDetected, MilestoneReached, BootDataReceived, IdleTick, bus
 
 class UartEventStream:
     """
@@ -78,26 +99,7 @@ class UartEventStream:
         self.panic_pattern = panic_pattern
 
     def open(self, prompts: Dict[str, bytes], timeout_s: float=60.0, milestones: Optional[Dict[str, str]]=None, autoboot_trigger: Optional[bytes]=None, flush: bool=True, active_ping_char: Optional[bytes]=None) -> Generator[UartEvent, None, None]:
-        """
-        Opens the UART event stream via the pub/sub subscriber queue and yields
-        typed events.  Subscribing to the queue (rather than calling raw_read_chunk)
-        enables true UART multiplexing: the watchdog, state machine, and any other
-        consumer all receive every byte independently.
-
-        Each prompt type is yielded at most once (dedup via ``detected_prompts``).
-        Milestones are yielded once and removed from the pending set.
-        PanicDetected terminates the generator and always dispatches to the EventBus.
-
-        IMPORTANT — private local buffer
-        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-        _rx_daemon_loop is the *sole* writer to self.serial.parser.  open() must
-        never call parser.ingest() on the same chunk: that would double every byte
-        in the shared buffer, producing garbled, interleaved lines at any chunk
-        boundary.  Instead we maintain a private _local_buf here that is completely
-        independent of all other concurrent parser consumers (expect, safe_run, the
-        UartKernelWatchdog, etc.).
-        """
-        from pytest_mes_core.events import bus
+        """Open the UART event stream via the pub/sub queue and yield typed events."""
         t_start = time.perf_counter()
         pending_milestones = dict(milestones) if milestones else {}
         autoboot_fired = False
@@ -117,9 +119,9 @@ class UartEventStream:
                     if active_ping_char and time.perf_counter() - last_rx_time > 5.0:
                         _silent_pings += 1
                         if _silent_pings >= 6:
-                            logger.error('[UART] TX health suspect: %d pings unanswered (%.0f s silence). Check host→DUT UART TX wiring, serial adapter, and connector pin assignment.', _silent_pings, _silent_pings * 5.0)
+                            logger.error('[UART] TX health suspect: %d pings unanswered (%.0f s silence). Check host->DUT UART TX wiring, serial adapter, and connector pin assignment.', _silent_pings, _silent_pings * 5.0)
                         elif _silent_pings >= 3:
-                            logger.warning('[UART] %d consecutive pings unanswered (%.0f s) — possible TX line fault.', _silent_pings, _silent_pings * 5.0)
+                            logger.warning('[UART] %d consecutive pings unanswered (%.0f s) -- possible TX line fault.', _silent_pings, _silent_pings * 5.0)
                         else:
                             logger.debug('[UART] Console silent. Injecting ping to redraw prompt...')
                         self.serial.raw_write(active_ping_char)
@@ -136,6 +138,8 @@ class UartEventStream:
                     _silent_pings = 0
                 last_rx_time = time.perf_counter()
                 _local_buf += self.ansi_pattern.sub(b'', chunk).decode('utf-8', errors='replace')
+                if len(_local_buf) > 8192 and '\n' not in _local_buf:
+                    _local_buf = _local_buf[-4096:]
                 elapsed = round(time.perf_counter() - t_start, 3)
                 clean = _local_buf.encode('utf-8')
                 if self.panic_pattern.search(clean):
@@ -177,99 +181,6 @@ class UartEventStream:
                         yield ev2
         finally:
             self.serial.unsubscribe(rx_queue)
-
-    def open(self, prompts: Dict[str, bytes], timeout_s: float=60.0, milestones: Optional[Dict[str, str]]=None, autoboot_trigger: Optional[bytes]=None, flush: bool=True, active_ping_char: Optional[bytes]=None) -> 'AsyncGenerator[UartEvent, None]':
-        """
-        Async variant of the UART event stream.
-
-        Reads from the pub/sub subscriber queue via anyio offload so the event
-        loop is never blocked.  Prompt deduplication and EventBus dispatch mirror
-        the sync open() implementation.
-
-        Uses the same private-local-buffer strategy as open() — never touches
-        self.serial.parser to avoid the double-ingest race.
-        """
-        from pytest_mes_core.events import bus
-        t_start = time.perf_counter()
-        pending_milestones = dict(milestones) if milestones else {}
-        autoboot_fired = False
-        detected_prompts: set = set()
-        if flush:
-            self.serial.flush_buffers()
-        rx_queue = self.serial.subscribe(maxsize=0)
-        last_rx_time = time.perf_counter()
-        last_event_yield = time.perf_counter()
-        _local_buf = ''
-        _silent_pings = 0
-        try:
-            while time.perf_counter() - t_start < timeout_s:
-                try:
-                    chunk = rx_queue.get(timeout=0.25)
-                except queue.Empty:
-                    if active_ping_char and time.perf_counter() - last_rx_time > 5.0:
-                        _silent_pings += 1
-                        if _silent_pings >= 6:
-                            logger.error('[UART] TX health suspect: %d pings unanswered (%.0f s silence). Check host→DUT UART TX wiring, serial adapter, and connector pin assignment.', _silent_pings, _silent_pings * 5.0)
-                        elif _silent_pings >= 3:
-                            logger.warning('[UART] %d consecutive pings unanswered (%.0f s) — possible TX line fault.', _silent_pings, _silent_pings * 5.0)
-                        else:
-                            logger.debug('[UART] Console silent. Injecting ping to redraw prompt...')
-                        self.serial.raw_write(active_ping_char)
-                        last_rx_time = time.perf_counter()
-                    if time.perf_counter() - last_event_yield >= 1.0:
-                        elapsed = round(time.perf_counter() - t_start, 3)
-                        last_event_yield = time.perf_counter()
-                        yield IdleTick(elapsed_s=elapsed)
-                    continue
-                if not chunk:
-                    continue
-                if _silent_pings > 0:
-                    logger.debug('[UART] RX resumed after %d silent pings.', _silent_pings)
-                    _silent_pings = 0
-                last_rx_time = time.perf_counter()
-                _local_buf += self.ansi_pattern.sub(b'', chunk).decode('utf-8', errors='replace')
-                elapsed = round(time.perf_counter() - t_start, 3)
-                clean = _local_buf.encode('utf-8')
-                if self.panic_pattern.search(clean):
-                    ev = PanicDetected(elapsed_s=elapsed, raw_output=_local_buf[-500:])
-                    bus.emit_uart_event(ev)
-                    last_event_yield = time.perf_counter()
-                    yield ev
-                    return
-                if autoboot_trigger and (not autoboot_fired) and (autoboot_trigger in clean):
-                    autoboot_fired = True
-                    ev = AutobootWindowDetected(elapsed_s=elapsed)
-                    bus.emit_uart_event(ev)
-                    last_event_yield = time.perf_counter()
-                    yield ev
-                for ptype, pbytes in prompts.items():
-                    if ptype not in detected_prompts and pbytes in clean:
-                        detected_prompts.add(ptype)
-                        logger.debug(f"[UART-FSM] Detected prompt '{ptype}' in buffer")
-                        ev = PromptDetected(elapsed_s=elapsed, prompt_type=ptype)
-                        bus.emit_uart_event(ev)
-                        last_event_yield = time.perf_counter()
-                        yield ev
-                _local_buf = _local_buf.replace('\r\n', '\n').replace('\r', '\n')
-                while '\n' in _local_buf:
-                    line, _local_buf = _local_buf.split('\n', 1)
-                    clean_line = line.strip()
-                    if not clean_line:
-                        continue
-                    ev = BootDataReceived(elapsed_s=elapsed, line=clean_line)
-                    bus.emit_uart_event(ev)
-                    last_event_yield = time.perf_counter()
-                    yield ev
-                    found_keys = [k for k, v in pending_milestones.items() if v in clean_line]
-                    for k in found_keys:
-                        pending_milestones.pop(k)
-                        ev2 = MilestoneReached(elapsed_s=elapsed, name=k)
-                        bus.emit_uart_event(ev2)
-                        last_event_yield = time.perf_counter()
-                        yield ev2
-        finally:
-            self.serial.unsubscribe(rx_queue)
-from pydantic import BaseModel, Field
 
 class DeviceContext(BaseModel):
     active_rootfs: str = 'UNKNOWN'
@@ -308,17 +219,17 @@ class BootStrategy(ABC):
 
     @abstractmethod
     def cold_boot_to_bootloader(self, fsm: 'EmbeddedLinuxStateMachine') -> None:
-        """From POWER_OFF → BOOTLOADER. Board must be freshly energized."""
+        """From POWER_OFF -> BOOTLOADER. Board must be freshly energized."""
         ...
 
     @abstractmethod
     def cold_boot_to_os(self, fsm: 'EmbeddedLinuxStateMachine') -> None:
-        """From POWER_OFF → OS_USERLAND. Full boot sequence."""
+        """From POWER_OFF -> OS_USERLAND. Full boot sequence."""
         ...
 
     @abstractmethod
     def resume_bootloader_to_os(self, fsm: 'EmbeddedLinuxStateMachine') -> None:
-        """From BOOTLOADER → OS_USERLAND. Board is already at U-Boot."""
+        """From BOOTLOADER -> OS_USERLAND. Board is already at U-Boot."""
         ...
 
 class AutobootStrategy(BootStrategy):
@@ -371,9 +282,9 @@ class RecoveryStrategy(ABC):
     (e.g., NXP Serial Downloader, STM32 DFU, TI UART boot).
 
     Two-phase lifecycle:
-      trigger_recovery() — called before payload delivery: asserts the recovery strap
+      trigger_recovery() -- called before payload delivery: asserts the recovery strap
                            and power-cycles the board into BootROM / DFU mode.
-      release_recovery() — called after payload delivery: releases the recovery strap
+      release_recovery() -- called after payload delivery: releases the recovery strap
                            so the board can boot from the delivered payload.
     For GPIO-automated stations release_recovery() is a no-op (pin was cleared
     during trigger).  For manual-jumper stations it shows an operator prompt.
@@ -444,23 +355,24 @@ class DefaultSWUpdateStrategy(ContextValidationStrategy):
     """
 
     def verify_linux_context(self, fsm: 'EmbeddedLinuxStateMachine') -> None:
-        if not fsm.serial.is_connected:
-            logger.debug('swupdate_context_check_skipped', reason='serial_not_connected_ssh_only_session')
+        t = fsm.transport
+        if t is None or not t.is_connected:
+            logger.debug('swupdate_context_check_skipped', reason='transport_not_connected')
             fsm.context.active_rootfs = 'UNKNOWN'
             return
         logger.info('validating_ab_partitions_via_swupdate')
-        res_sw = fsm.serial.safe_run('swupdate -g', timeout_s=3.0, check_exit_code=False)
+        res_sw = t.safe_run('swupdate -g', timeout_s=3.0, check_exit_code=False)
         if res_sw.ok:
             output = res_sw.stdout.strip()
             shell_prompt = fsm.cfg.os_shell_prompt
-            lines = [l.strip() for l in output.split('\n') if l.strip() and 'swupdate' not in l and (shell_prompt not in l)]
+            lines = [line.strip() for line in output.split('\n') if line.strip() and 'swupdate' not in line and (shell_prompt not in line)]
             fsm.context.active_rootfs = lines[-1] if lines else 'UNKNOWN'
         else:
             logger.debug('swupdate_not_found_or_failed', action='setting_rootfs_to_unknown')
             fsm.context.active_rootfs = 'UNKNOWN'
         crypto_part = fsm.cfg.storage_data_encrypted
         if crypto_part:
-            mount_res = fsm.serial.safe_run('mount | grep /data', timeout_s=3.0, check_exit_code=False)
+            mount_res = t.safe_run('mount | grep /data', timeout_s=3.0, check_exit_code=False)
             fsm.context.crypto_data_mounted = crypto_part in mount_res.stdout
 
 class BaseDutStateMachine(ABC):
@@ -469,7 +381,7 @@ class BaseDutStateMachine(ABC):
     ANSI_ESCAPE_B: Pattern[bytes] = ANSI_ESCAPE_B
     state: Any
 
-    def __init__(self, psu: Optional[ScpiPowerSupply], serial: EphemeralSerialClient, ssh: EphemeralSSHClient, cfg: StateMachineConfig, boot_profiler_cfg: Optional[BootProfilerConfig]=None, gpio: Optional[Any]=None, verbose: bool=False):
+    def __init__(self, psu: Optional[ScpiPowerSupply], serial: EphemeralSerialClient, ssh: Optional[EphemeralSSHClient], cfg: StateMachineConfig, boot_profiler_cfg: Optional[BootProfilerConfig]=None, gpio: Optional[Any]=None, verbose: bool=False):
         """Initializes the core Hardware State Machine context.
 
         Args:
@@ -490,6 +402,7 @@ class BaseDutStateMachine(ABC):
         self.verbose = verbose
         self.boot_metrics: Dict[str, float] = {}
         self.context = DeviceContext()
+        self._os_context_verified: bool = False
         self.context_validators: List[Callable[['BaseDutStateMachine'], None]] = []
         self.event_stream = UartEventStream(serial=self.serial, ansi_pattern=self.ANSI_ESCAPE_B, panic_pattern=self.PANIC_WATCHDOG)
         self.boot_strategy: BootStrategy = AutobootStrategy() if self.cfg.autoboot_enabled else TrapRebootStrategy()
@@ -508,7 +421,8 @@ class BaseDutStateMachine(ABC):
         self.machine.add_transition('boot_to_os', '*', DutState.OS_USERLAND, before='_hw_boot_to_os')
         self.machine.add_transition('boot_to_recovery', '*', DutState.RECOVERY, before='_hw_to_recovery')
 
-        def _log_dirty(e):
+        def _log_dirty(e: Any) -> None:
+            self._os_context_verified = False
             logger.warning('state_marked_dirty')
         self.machine.add_transition('mark_dirty', '*', DutState.DIRTY, before=_log_dirty)
         self._register_custom_states()
@@ -536,7 +450,6 @@ class BaseDutStateMachine(ABC):
             self.context_validators.append(validator_func)
 
     def _record_timestamp(self, event: EventData) -> None:
-        from pytest_mes_core.events import bus, StateChanged
         ev = StateChanged(fsm_name=self.__class__.__name__, old_state=_state_name(event.transition.source), new_state=_state_name(self.state), trigger=event.event.name, timestamp=time.time())
         bus.emit_state_event(event=ev)
 
@@ -590,18 +503,19 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
                     return DutState.POWER_OFF
             except Exception as e:
                 logger.debug('psu_current_measurement_failed', error=str(e))
-        if self.ssh.is_connected:
-            logger.debug('probe_result', domain='network', state='OS_USERLAND', reason='Existing SSH session active')
-            return DutState.OS_USERLAND
-        try:
-            with socket.create_connection((self.ssh.ip_address, self.ssh.cfg.port), timeout=1.0) as sock:
-                sock.settimeout(1.0)
-                banner = sock.recv(1024).decode('utf-8', errors='ignore')
-                if 'SSH-2.0' in banner:
-                    logger.info('probe_result', domain='network', state='OS_USERLAND', reason='SSH Daemon ready')
-                    return DutState.OS_USERLAND
-        except (OSError, socket.timeout):
-            pass
+        if self.ssh is not None:
+            if self.ssh.is_connected:
+                logger.debug('probe_result', domain='network', state='OS_USERLAND', reason='Existing SSH session active')
+                return DutState.OS_USERLAND
+            try:
+                with socket.create_connection((self.ssh.ip_address, self.ssh.cfg.port), timeout=1.0) as sock:
+                    sock.settimeout(1.0)
+                    banner = sock.recv(1024).decode('utf-8', errors='ignore')
+                    if 'SSH-2.0' in banner:
+                        logger.info('probe_result', domain='network', state='OS_USERLAND', reason='SSH Daemon ready')
+                        return DutState.OS_USERLAND
+            except (OSError, socket.timeout):
+                pass
         if not self.serial.is_connected:
             self.serial.connect()
             time.sleep(0.1)
@@ -739,6 +653,7 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
             logger.debug('no_hardware_reset_pin', fallback='hard_power_cycle')
             self._do_power_off()
             self._do_energize()
+        self._os_context_verified = False
 
     def _do_power_off(self) -> None:
         """Executes a hard power drop using the PSU.
@@ -747,7 +662,8 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
         to manually unplug the power cable.
         """
         logger.debug('executing_hard_power_drop')
-        if self.ssh.is_connected:
+        self._os_context_verified = False
+        if self.ssh is not None and self.ssh.is_connected:
             self.ssh.disconnect()
         cm = self.context.active_boot_medium
         self.context = DeviceContext()
@@ -826,13 +742,14 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
 
     def _set_uboot_trap_and_reboot(self) -> None:
         logger.info('hot_patching_uboot_env')
+        self._os_context_verified = False
         self.transport.safe_run('fw_setenv mes_prev_bootcmd "$(fw_printenv -n bootcmd)"', timeout_s=3.0, check_exit_code=True)
         self.transport.safe_run("fw_setenv bootcmd 'echo MES Framework Trap'", timeout_s=3.0, check_exit_code=True)
         try:
             self.transport.safe_run('reboot', timeout_s=2.0, check_exit_code=False)
         except TransportError:
             pass
-        if self.ssh.is_connected:
+        if self.ssh is not None and self.ssh.is_connected:
             self.ssh.disconnect()
 
     def _restore_uboot_trap(self) -> None:
@@ -888,7 +805,6 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
     def event_wait_for_os_shell(self, flush: bool=True) -> None:
         """Asynchronous event-driven OS boot monitor."""
         logger.info('waiting_for_linux_userland')
-        self.boot_metrics.clear()
         prompts: Dict[str, bytes] = {'shell': self.cfg.os_shell_prompt.encode('utf-8'), 'login': self.cfg.os_login_prompt.encode('utf-8'), 'bootloader': self.cfg.bootloader_prompt.encode('utf-8')}
         if self.cfg.os_password:
             prompts['password'] = self.cfg.os_password_prompt.encode('utf-8')
@@ -916,7 +832,10 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
                         self.serial.parser.clear_buffer()
                     elif event.prompt_type == 'bootloader':
                         logger.warning('interrupted_autoboot_injecting_boot_command')
-                        self.serial.write_line('boot')
+                        if not self.cfg.autoboot_enabled:
+                            self.serial.write_line('if test -n "${mes_prev_bootcmd}"; then setenv bootcmd "${mes_prev_bootcmd}"; setenv mes_prev_bootcmd; saveenv; fi; boot')
+                        else:
+                            self.serial.write_line('boot')
                 elif isinstance(event, BootDataReceived):
                     if self.verbose:
                         logger.info('uart_rx', data=event.line)
@@ -926,35 +845,31 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
             stream.close()
         raise TransportTimeoutError('Timed out waiting for Linux Shell prompt.')
 
-    @retry(stop=stop_after_attempt(10), wait=wait_fixed(1.0), reraise=True, before_sleep=before_sleep_log(logger, logging.WARNING))
     def _connect_ssh_with_retry(self) -> None:
-        """Retrying SSH connect — sshd may not be ready the instant the shell prompt appears."""
-        self.ssh.connect()
+        """Connect SSH using EphemeralSSHClient's built-in retry loop."""
+        if self.ssh is not None:
+            self.ssh.connect()
 
     def finalize_os_boot(self) -> None:
-        """Async variant of finalize_os_boot.
-
-        Applies the same SSH retry logic as the sync path: sshd may not be
-        listening the instant the shell prompt appears, so we retry for up to
-        10 seconds with 1-second intervals before propagating the error.
-        """
-        if self.ssh.is_connected:
-            return
-        self._verify_linux_context()
-        if self.serial.is_connected:
-            res_sysd = self.serial.safe_run('systemd-analyze time', timeout_s=5.0, check_exit_code=False)
-            if res_sysd.ok and 'Startup finished in' in res_sysd.stdout:
-                try:
-                    k_match = re.search('([\\d\\.]+)s\\s*\\(kernel\\)', res_sysd.stdout)
-                    u_match = re.search('([\\d\\.]+)s\\s*\\(userspace\\)', res_sysd.stdout)
-                    if k_match:
-                        self.boot_metrics['t_systemd_kernel_s'] = float(k_match.group(1))
-                    if u_match:
-                        self.boot_metrics['t_systemd_userspace_s'] = float(u_match.group(1))
-                except Exception:
-                    pass
-        logger.info('establishing_primary_ssh_transport')
-        self._connect_ssh_with_retry()
+        """Verify Linux context and connect SSH when configured."""
+        if not self._os_context_verified:
+            self._verify_linux_context()
+            self._os_context_verified = True
+            if self.serial.is_connected:
+                res_sysd = self.serial.safe_run('systemd-analyze time', timeout_s=5.0, check_exit_code=False)
+                if res_sysd.ok and 'Startup finished in' in res_sysd.stdout:
+                    try:
+                        k_match = re.search('([\\d\\.]+)s\\s*\\(kernel\\)', res_sysd.stdout)
+                        u_match = re.search('([\\d\\.]+)s\\s*\\(userspace\\)', res_sysd.stdout)
+                        if k_match:
+                            self.boot_metrics['t_systemd_kernel_s'] = float(k_match.group(1))
+                        if u_match:
+                            self.boot_metrics['t_systemd_userspace_s'] = float(u_match.group(1))
+                    except Exception:
+                        pass
+        if self.ssh is not None and not self.ssh.is_connected:
+            logger.info('establishing_primary_ssh_transport')
+            self._connect_ssh_with_retry()
 
     def verify_heartbeat(self) -> bool:
         """Ping the OS state via heartbeat to verify it's still alive.
@@ -978,9 +893,6 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
             logger.debug('heartbeat_failed', reason=str(e))
             return False
 
-    def async_verify_heartbeat(self, *args, **kwargs):
-        return self.verify_heartbeat(*args)
-
     def _verify_linux_context(self) -> None:
         """Executes dynamically injected Validators, or defaults to the selected Context Strategy.
 
@@ -994,7 +906,7 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
             for validator in self.context_validators:
                 try:
                     if inspect.iscoroutinefunction(validator):
-                        validator(self)
+                        asyncio.run(validator(self))
                     else:
                         validator(self)
                 except Exception as e:
@@ -1003,6 +915,9 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
         self.context_strategy.verify_linux_context(self)
 
     def _hw_power_off(self, event: EventData) -> None:
+        if self.psu is not None:
+            self._do_power_off()
+            return
         self._align_to_physical_state()
         if self.state == DutState.POWER_OFF:
             return
@@ -1057,11 +972,19 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
 
     def _hw_boot_to_os(self, event: EventData) -> None:
         self.boot_metrics.clear()
-        self._align_to_physical_state()
+        if self.state != DutState.DIRTY:
+            self._align_to_physical_state()
         target_medium = event.kwargs.get('medium', self.context.active_boot_medium)
         needs_strap_change = target_medium != self.context.active_boot_medium
         if needs_strap_change:
             logger.info('boot_medium_change_requested', target_medium=target_medium, action='forcing_hard_reboot')
+            if self.state != DutState.POWER_OFF:
+                self._do_power_off()
+            self._do_apply_bootstrap(target_medium)
+            self.context.active_boot_medium = target_medium
+            self.boot_strategy.cold_boot_to_os(self)
+            self.finalize_os_boot()
+            return
         if self.state == DutState.OS_USERLAND:
             if self._try_resume_existing_os():
                 self.finalize_os_boot()
@@ -1071,7 +994,6 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
         if self.state == DutState.ENERGIZED:
             if self._try_hot_login():
                 return
-            self._do_hardware_reset()
             self.machine.set_state(DutState.DIRTY)
         if self.state in [DutState.RECOVERY, DutState.DIRTY, DutState.POWER_OFF]:
             if self.state != DutState.POWER_OFF:
@@ -1087,7 +1009,7 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
             return
 
     @property
-    def transport(self):
+    def transport(self) -> Any:
         """Returns the primary active transport.
 
         Prioritizes SSH for OS-level interactions, falling back to serial
@@ -1099,25 +1021,27 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
 
     def _async_reboot_dut(self) -> None:
         """Reboot via the best available transport; tolerate the pipe dying mid-command."""
+        self._os_context_verified = False
         t = self.transport
         try:
             t.safe_run('reboot', timeout_s=2.0, check_exit_code=False)
         except TransportError:
             pass
-        if self.ssh.is_connected:
+        if self.ssh is not None and self.ssh.is_connected:
             self.ssh.disconnect()
 
     def _try_resume_existing_os(self) -> bool:
         """Liveness check for an existing OS_USERLAND session. Returns True if board is alive.
         """
-        logger.debug('verifying_ssh_heartbeat_existing_os')
-        try:
-            self._connect_ssh_with_retry()
-            res = self.ssh.safe_run('echo MES_HEARTBEAT', timeout_s=2.0)
-            if 'MES_HEARTBEAT' in res.stdout:
-                return True
-        except Exception as e:
-            logger.debug('ssh_liveness_check_failed', reason=str(e))
+        if self.ssh is not None:
+            logger.debug('verifying_ssh_heartbeat_existing_os')
+            try:
+                self._connect_ssh_with_retry()
+                res = self.ssh.safe_run('echo MES_HEARTBEAT', timeout_s=2.0)
+                if 'MES_HEARTBEAT' in res.stdout:
+                    return True
+            except Exception as e:
+                logger.debug('ssh_liveness_check_failed', reason=str(e))
         logger.debug('verifying_uart_heartbeat_existing_os')
         if self.serial.is_connected:
             try:

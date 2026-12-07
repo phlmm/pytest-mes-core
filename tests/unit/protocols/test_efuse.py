@@ -1,8 +1,11 @@
-import pytest
 from unittest.mock import MagicMock, patch
-from pytest_mes_core.protocols.efuse import NvmemEfuseValidator
+
+import pytest
+
 from pytest_mes_core.config import EfuseConfig
+from pytest_mes_core.protocols.efuse import NvmemEfuseValidator
 from pytest_mes_core.transports import CommandResult
+
 
 @pytest.fixture
 def efuse_cfg():
@@ -80,3 +83,11 @@ def test_efuse_burn_readback_mismatch(mock_sleep, efuse_cfg):
     res = NvmemEfuseValidator.burn_efuse(mock_dut, efuse_cfg, '0x10', 'DEADBEEF')
     assert not res.passed
     assert 'verification failed' in res.error_msg.lower()
+
+
+def test_efuse_burn_unaligned_aborts_before_burn(efuse_cfg):
+    mock_dut = MagicMock()
+    res = NvmemEfuseValidator.burn_efuse(mock_dut, efuse_cfg, '0x12', 'DEADBEEF')
+    assert not res.passed
+    assert 'UNALIGNED ACCESS' in res.error_msg
+    mock_dut.safe_run.assert_not_called()

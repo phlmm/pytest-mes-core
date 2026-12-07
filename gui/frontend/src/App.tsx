@@ -1,26 +1,41 @@
 import { useState, useEffect } from 'react';
 import TelemetryViewer from './components/TelemetryViewer';
 
+const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8000';
+
 function App() {
   const [operatorId, setOperatorId] = useState('OPERATOR-01');
   const [isRunning, setIsRunning] = useState(false);
   const [statusMessage, setStatusMessage] = useState('Idle');
 
-  // Check initial status
+  // Check initial status and poll while a test run is active
   useEffect(() => {
-    fetch('http://localhost:8000/api/status')
-      .then(res => res.json())
-      .then(data => {
-        setIsRunning(data.is_running);
-        if (data.is_running) setStatusMessage('Testing in progress...');
-      })
-      .catch(err => console.error('Failed to fetch status:', err));
-  }, []);
+    const syncStatus = () => {
+      fetch(`${API_BASE}/api/status`)
+        .then(res => res.json())
+        .then(data => {
+          setIsRunning(data.is_running);
+          if (data.is_running) {
+            setStatusMessage('Testing in progress...');
+          } else {
+            setStatusMessage((prev) =>
+              prev === 'Testing in progress...' || prev === 'Stopping test...' ? 'Idle' : prev
+            );
+          }
+        })
+        .catch(err => console.error('Failed to fetch status:', err));
+    };
+
+    syncStatus();
+    if (!isRunning) return;
+    const timer = setInterval(syncStatus, 1000);
+    return () => clearInterval(timer);
+  }, [isRunning]);
 
   const handleStart = async () => {
     try {
       setStatusMessage('Starting test...');
-      const res = await fetch('http://localhost:8000/api/run', {
+      const res = await fetch(`${API_BASE}/api/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ operator_id: operatorId, project_path: 'tests/' })
@@ -40,7 +55,7 @@ function App() {
   const handleStop = async () => {
     try {
       setStatusMessage('Stopping test...');
-      await fetch('http://localhost:8000/api/stop', { method: 'POST' });
+      await fetch(`${API_BASE}/api/stop`, { method: 'POST' });
       setIsRunning(false);
       setStatusMessage('Test Aborted. Idle.');
     } catch (err) {

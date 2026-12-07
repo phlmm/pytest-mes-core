@@ -1,10 +1,13 @@
 # tests/integration/test_secure_fetch.py
+import hashlib
 import os
 import threading
-import hashlib
-import pytest
 from http.server import HTTPServer, SimpleHTTPRequestHandler
-from pytest_mes_core.provisioning.secure_fetch import SecureAssetFetcher, ImageVerificationError
+
+import pytest
+
+from pytest_mes_core.provisioning.secure_fetch import ImageVerificationError, SecureAssetFetcher
+
 
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):

@@ -1,8 +1,11 @@
-import pytest
 from unittest.mock import MagicMock, patch
+
+import pytest
+
 from pytest_mes_core.config.instruments import UsbSdMuxConfig
 from pytest_mes_core.host_adapters.base import HostAdapterError
 from pytest_mes_core.host_adapters.sd_mux import HostUsbSdMuxAdapter
+
 
 def _make_cfg(**overrides):
     defaults = dict(serial_id='/dev/sda', host_block_device='/dev/sda')

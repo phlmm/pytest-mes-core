@@ -1,7 +1,11 @@
+import re
 import uuid
 from typing import Dict, List, Literal, Optional
-from pydantic import Field, SecretStr
+
+from pydantic import Field, SecretStr, model_validator
+
 from pytest_mes_core.config.base import BaseHardwareConfig, TimeDaemonType
+
 
 class I2cEepromConfig(BaseHardwareConfig):
     bus: int
@@ -77,6 +81,12 @@ class IioAdcConfig(BaseHardwareConfig):
     min_v: float = Field(default=0.0)
     max_v: float = Field(default=5.0)
 
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "IioAdcConfig":
+        if self.min_v > self.max_v:
+            raise ValueError(f"min_v ({self.min_v}) cannot exceed max_v ({self.max_v}).")
+        return self
+
 class IioDacConfig(BaseHardwareConfig):
     sensor_name: str
     channel: int
@@ -125,7 +135,20 @@ class MmioConfig(BaseHardwareConfig):
     address_hex: str
     data_width: Literal[8, 16, 32, 64] = Field(default=32)
     expected_value_hex: Optional[str] = Field(default=None)
-    bit_mask_hex: str = Field(default="0xFFFFFFFF")
+    bit_mask_hex: str = Field(default="")
+
+    @model_validator(mode="after")
+    def _validate_hex_and_mask(self) -> "MmioConfig":
+        hex_re = r"^0[xX][0-9a-fA-F]+$"
+        if not re.fullmatch(hex_re, self.address_hex):
+            raise ValueError(f"Invalid address_hex: {self.address_hex!r}")
+        if self.expected_value_hex is not None and not re.fullmatch(hex_re, self.expected_value_hex):
+            raise ValueError(f"Invalid expected_value_hex: {self.expected_value_hex!r}")
+        if not self.bit_mask_hex:
+            self.bit_mask_hex = hex((1 << self.data_width) - 1)
+        elif not re.fullmatch(hex_re, self.bit_mask_hex):
+            raise ValueError(f"Invalid bit_mask_hex: {self.bit_mask_hex!r}")
+        return self
 
 class TimeSyncConfig(BaseHardwareConfig):
     max_drift_s: float = Field(default=5.0)

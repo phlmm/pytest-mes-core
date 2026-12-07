@@ -1,9 +1,10 @@
-import anyio
+from typing import Any, Dict, List, Optional
+
 import structlog
-import logging
-from typing import List, Optional, Dict, Any
-from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 from pytest_mes_core.protocols import ValidatorResult
+from pytest_mes_core.transports import DutTransport, TransportConnectionError, TransportTimeoutError
+
 logger = structlog.get_logger('mes_core.protocols.env')
 
 class EnvironmentValidator:
@@ -66,7 +67,7 @@ class EnvironmentValidator:
             dut: The transport interface connected to the target.
 
         Returns:
-            ValidatorResult: Contains pass/fail status and captures dmesg panic traces or 
+            ValidatorResult: Contains pass/fail status and captures dmesg panic traces or
                 invalid RTC times in the context.
         """
         logger.info('[Pre-Flight] Performing kernel sanity and health sweep...')

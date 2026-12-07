@@ -1,7 +1,8 @@
 import threading
 import time
-import pytest
+
 from pytest_mes_core.utils.uart_parser import UartStreamParser
+
 
 def test_uart_stream_parser_ingests_and_decodes_clean_text():
     parser = UartStreamParser()
