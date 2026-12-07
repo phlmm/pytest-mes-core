@@ -77,7 +77,15 @@ Available CLI options (`src/pytest_mes_core/plugins/core_config.py`):
 - `[host_serial.<key>]`: `port`, `baudrate`, `timeout_s`, `os_shell_prompt`
 - `[ssh_targets.<key>]`: `ip_address`, `user`, `password` / `identity_file`, `port`
 - `[image_profiles.<mode>]`: `payload_uri`, `payload_sha256`, `immutable_rootfs`, `storage_data_encrypted`, `require_password`
-- Hardware tables: `[ethernet.<key>]`, `[can_bus.<key>]`, `[uart.<key>]`, `[usb_sd_mux.<key>]`, `[tezi_provisioning.<key>]`, `[probe_rs_targets.<key>]`, `[pyocd_targets.<key>]`, `[jtag_targets.<key>]`, `[microchip_targets.<key>]`, `[boot_profilers.<key>]`, `[host_mqtt.<key>]`, `[udp_logs.<key>]`, `[gpio_loopback.<key>]`, `[mmio_registers.<key>]`, `[i2c_eeprom.<key>]`, `[adc.<key>]`, `[dac.<key>]`, `[e_stop]`, `[bootstrap]`, `[time_sync]`
+- `[i2c_eeprom.<key>]`: `bus`, `address`, `dut_device`
+- `[usb_sd_mux.<key>]`: `serial_id`, `host_block_device`, `image_flash_timeout_s`, `recovery_gpio` (`0` or `1` on `sdFST`)
+- Hardware tables: `[ethernet.<key>]`, `[can_bus.<key>]`, `[uart.<key>]`, `[tezi_provisioning.<key>]`, `[probe_rs_targets.<key>]`, `[pyocd_targets.<key>]`, `[jtag_targets.<key>]`, `[microchip_targets.<key>]`, `[boot_profilers.<key>]`, `[host_mqtt.<key>]`, `[udp_logs.<key>]`, `[gpio_loopback.<key>]`, `[mmio_registers.<key>]`, `[adc.<key>]`, `[dac.<key>]`, `[e_stop]`, `[bootstrap]`, `[time_sync]`
+
+### Image Profiles and Recovery Overrides
+- When `[image_profiles.<mode>]` is configured, `apply_image_profile()` overrides `tezi_provisioning.os_ram_loader.payload_uri` and `state_machine` fields (`immutable_rootfs`, `storage_data_encrypted`, `os_password`).
+- For `release` mode, set `MES_OS_PASSWORD` or pass `--os-password` if UART login prompts for a password. Baked Dropbear SSH keys do not require a password.
+- `EmbeddedLinuxStateMachine.event_wait_for_os_shell()` always listens for `Password:` prompts and raises `StateMachineError` at once if no password is configured.
+- When an enabled `[usb_sd_mux.<key>]` defines `recovery_gpio`, `orchestrator.py` injects `SdMuxRecoveryStrategy` with at least a `5.0s` `recovery_latch_time_s`.
 
 ## 5. Pytest Fixtures, Markers, and Python APIs
 
@@ -92,7 +100,14 @@ Available CLI options (`src/pytest_mes_core/plugins/core_config.py`):
 - `dut_state_machine` (`session`): `EmbeddedLinuxStateMachine` bound to PSU, serial, SSH, and optional boot profiler.
 - `enforce_physical_state` (`function`, `autouse`): Reads `@pytest.mark.requires_state` and transitions the DUT before each test.
 - `dut_manifest_scraper` / `dut_manifest`: Harvests SoC, serial numbers, MACs, RAM, and eMMC geometry in `OS_USERLAND`.
+- `ensure_dut_manifest_cached(...)` (`pytest_mes_core.plugins.manifest`): Helper shared by `dut_manifest` and project autouse hooks to cache the scraped manifest once per session.
 - `mes_record` (`function`, `autouse`): `TestRecord` bound to the active test. Populate `mes_record.metrics[...]` or call `mes_record.absorb(validator_result)`.
+
+### Lifecycle, Failover, and Target Portability Rules
+- **Pytest 9 Fixture Teardown Rule**: Never call `request.getfixturevalue("dut_manifest")` inside a fixture `finally:` teardown block when that fixture did not run during setup. Pytest 9 raises `AssertionError` while unwinding dynamically added function-scoped fixtures during teardown. Declare `dut_transport`, `dut_state_machine`, `dut_manifest_scraper`, and `telemetry_sink` upfront in the fixture signature, and call `ensure_dut_manifest_cached(...)` directly.
+- **Context Validators and Failover Promotion**: Register OS checks with `dut_state_machine.register_context_validator(fn)`. Raising `StateMachineError` aborts `boot_to_os()`. After `boot_to_os()` connects primary SSH, `orchestrator.py` calls `_promote_failover_if_primary_ready(config)` to clear `FailoverTransport.is_failed_over` before test bodies run.
+- **Embedded Target Portability**: Minimal Yocto or BusyBox images often omit `findmnt`, `dmsetup`, and `python3`. Inspect `/proc/mounts` instead of running `findmnt`, check `/sys/block/dm-*/dm/uuid` and `/sys/block/dm-*/dm/name` before `dmsetup`, and write target files atomically with chunked `printf`, `base64 -d`, `mv`, and `sync`.
+- **Project Specifics**: See `projects/evse-board-pytest/AGENTS.md` for EVSE carrier board SoM profiles, `libevse_nvmem` (`evse-nvmem-tool`), and calibration rules.
 
 ### Markers and Examples
 

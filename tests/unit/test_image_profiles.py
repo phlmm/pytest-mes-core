@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -284,20 +285,40 @@ def test_evse_validate_os_context_release_and_debug_modes():
         release_transport = MockTransport({
             "swupdate -g": "/dev/mmcblk2p2",
             "evse-factory-provision.service": "active",
-            "findmnt -n -o SOURCE,FSTYPE,OPTIONS /data": "/dev/mapper/encdata ext4 rw,noatime",
-            "findmnt -n -o SOURCE,FSTYPE,OPTIONS /": "/dev/dm-0 ext4 ro,relatime",
+            "cat /proc/mounts": (
+                "rootfs / rootfs rw 0 0\n"
+                "/dev/dm-0 / ext4 ro,relatime 0 0\n"
+                "/dev/mapper/encdata /data ext4 rw,noatime 0 0\n"
+            ),
             "/etc/shadow": "$1$salt$hashedrootpw",
         })
         release_fsm.ssh = release_transport
         conftest_mod.validate_evse_os_context(release_fsm)
         assert release_fsm.context.crypto_data_mounted is True
 
+        # RELEASE with /dev/root mount source detected via dm-verity sysfs UUID.
+        release_fsm.ssh = MockTransport({
+            "swupdate -g": "/dev/mmcblk2p2",
+            "evse-factory-provision.service": "active",
+            "cat /proc/mounts": (
+                "rootfs / rootfs rw 0 0\n"
+                "/dev/root / ext4 ro,relatime 0 0\n"
+                "/dev/mapper/encdata /data ext4 rw,noatime 0 0\n"
+            ),
+            "cat /sys/block/dm-": "CRYPT-VERITY-rootfs\n",
+            "/etc/shadow": "$1$salt$hashedrootpw",
+        })
+        conftest_mod.validate_evse_os_context(release_fsm)
+
         # Mismatch: DEBUG rootfs booted while RELEASE mode is selected.
         release_fsm.ssh = MockTransport({
             "swupdate -g": "/dev/mmcblk2p2",
             "evse-factory-provision.service": "active",
-            "findmnt -n -o SOURCE,FSTYPE,OPTIONS /data": "/dev/mmcblk2p6 ext4 rw,noatime",
-            "findmnt -n -o SOURCE,FSTYPE,OPTIONS /": "/dev/mmcblk2p2 ext4 rw,relatime",
+            "cat /proc/mounts": (
+                "rootfs / rootfs rw 0 0\n"
+                "/dev/mmcblk2p2 / ext4 rw,relatime 0 0\n"
+                "/dev/mmcblk2p6 /data ext4 rw,noatime 0 0\n"
+            ),
             "/etc/shadow": "",
         })
         with pytest.raises(StateMachineError, match="Image mode mismatch"):
@@ -312,8 +333,11 @@ def test_evse_validate_os_context_release_and_debug_modes():
         debug_fsm.ssh = MockTransport({
             "swupdate -g": "/dev/mmcblk2p2",
             "evse-factory-provision.service": "active",
-            "findmnt -n -o SOURCE,FSTYPE,OPTIONS /data": "/dev/mmcblk2p6 ext4 rw,noatime",
-            "findmnt -n -o SOURCE,FSTYPE,OPTIONS /": "/dev/mmcblk2p2 ext4 rw,relatime",
+            "cat /proc/mounts": (
+                "rootfs / rootfs rw 0 0\n"
+                "/dev/mmcblk2p2 / ext4 rw,relatime 0 0\n"
+                "/dev/mmcblk2p6 /data ext4 rw,noatime 0 0\n"
+            ),
         })
         conftest_mod.validate_evse_os_context(debug_fsm)
         assert debug_fsm.context.crypto_data_mounted is False
@@ -329,7 +353,13 @@ def test_evse_validate_os_context_release_and_debug_modes():
 def test_evse_manifest_scraper_selects_boot0_emmc_and_uplink_nics():
     manifest_mod, _, cleanup = _load_evse_project_modules()
     try:
-        carrier_uuid = "12345678-1234-5678-9ABC-DEF012345678"
+        carrier_sn = "TORADEX-2501-0000-BADC0FFE"
+        banner = (
+            "========================================================================\n"
+            "  evse-nvmem-tool      1.0.0\n"
+            "  Git     : main @ abc1234 (clean)\n"
+            "========================================================================\n"
+        )
         transport = MockTransport({
             "cat /proc/device-tree/serial-number": "07123456",
             "cat /proc/device-tree/model": "EVSE Carrier Board",
@@ -338,7 +368,7 @@ def test_evse_manifest_scraper_selects_boot0_emmc_and_uplink_nics():
             "cat /sys/block/mmcblk0/size": "0",
             "eth0/address": CommandResult("cat /sys/class/net/eth0/address", "", "", 1, False, 0.01),
             "eth1/address": CommandResult("cat /sys/class/net/eth1/address", "", "", 1, False, 0.01),
-            "/dev/evse-eeprom": carrier_uuid,
+            "evse-nvmem-tool serial get": f"{banner}{carrier_sn}\n",
             "grep MemTotal": "MemTotal:        3996552 kB",
             'device/cid"': "150100454d4d433034",
             'size"': "15269888\n",
@@ -353,7 +383,7 @@ def test_evse_manifest_scraper_selects_boot0_emmc_and_uplink_nics():
         scraper = manifest_mod.EvseManifestScraper(transport)
         m = scraper.harvest()
 
-        assert m.evse_carrier_serial == carrier_uuid
+        assert m.evse_carrier_serial == carrier_sn
         assert m.emmc_cid == "150100454d4d433034"
         assert m.emmc_total_mb == (15269888 * 512) // (1024 * 1024)
         assert m.mac_address_eth0 == "00:14:2D:AA:BB:CC"
@@ -361,5 +391,239 @@ def test_evse_manifest_scraper_selects_boot0_emmc_and_uplink_nics():
         assert m.ram_total_mb == 3996552 // 1024
         assert m.software_manifest["RootFS"]["EVSE_ROOT_VERSION"] == "1.2.3"
         assert "boot0" in " ".join(transport.command_history)
+
+        unprov_transport = MockTransport({
+            "evse-nvmem-tool serial get": f"{banner}UNPROVISIONED_15633747\n",
+        })
+        m2 = manifest_mod.EvseManifestScraper(unprov_transport).harvest()
+        assert m2.evse_carrier_serial == "UNPROVISIONED"
     finally:
+        cleanup()
+
+
+def test_genealogy_enforcer_teardown_after_power_off_to_os_transition(pytester, monkeypatch):
+    if not EVSE_PROJECT_DIR.exists():
+        pytest.skip("projects/evse-board-pytest not present")
+
+    src_dir = str(Path(__file__).resolve().parents[2] / "src")
+    monkeypatch.setenv("PYTHONPATH", f"{src_dir}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+
+    toml_path = pytester.makefile(
+        ".toml",
+        """
+[station_meta]
+facility = "bench"
+jig_id = "JIG-01"
+
+[telemetry]
+exporter_type = "jsonl"
+log_directory = "artifacts/evse_telemetry"
+
+[state_machine]
+enabled = true
+
+[ssh_targets.primary]
+enabled = true
+ip_address = "192.168.11.1"
+""",
+    )
+
+    pytester.makeconftest(
+        f"""
+import importlib.util
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+import pytest
+
+from pytest_mes_core.transports.mock import MockTransport
+
+EVSE_DIR = Path({str(EVSE_PROJECT_DIR)!r})
+
+@pytest.fixture(scope="session")
+def psu_hardware():
+    return MagicMock()
+
+@pytest.fixture(scope="session")
+def ssh_client():
+    t = MockTransport({{"echo MES_HEARTBEAT": "MES_HEARTBEAT"}})
+    t.connect()
+    return t
+
+@pytest.fixture(scope="session")
+def serial_client():
+    t = MockTransport({{"echo MES_HEARTBEAT": "MES_HEARTBEAT"}})
+    t.connect()
+    return t
+
+m_spec = importlib.util.spec_from_file_location("manifest", EVSE_DIR / "manifest.py")
+m_mod = importlib.util.module_from_spec(m_spec)
+sys.modules["manifest"] = m_mod
+m_spec.loader.exec_module(m_mod)
+
+c_spec = importlib.util.spec_from_file_location("evse_project_conftest", EVSE_DIR / "conftest.py")
+c_mod = importlib.util.module_from_spec(c_spec)
+c_spec.loader.exec_module(c_mod)
+
+_evse_genealogy_enforcer = c_mod._evse_genealogy_enforcer
+dut_manifest_scraper = c_mod.dut_manifest_scraper
+"""
+    )
+
+    pytester.makepyfile(
+        """
+import pytest
+from pytest_mes_core.state_machine import DutState
+
+@pytest.mark.requires_state(DutState.POWER_OFF)
+def test_boot_then_teardown(dut_state_machine):
+    dut_state_machine.machine.set_state(DutState.OS_USERLAND)
+"""
+    )
+
+    result = pytester.runpytest_subprocess(
+        "-p",
+        "mes_core",
+        "--operator-id=TEST",
+        f"--env-config={toml_path}",
+    )
+    assert result.ret == 0, result.stdout.str() + "\n" + result.stderr.str()
+    result.assert_outcomes(passed=1, errors=0)
+
+
+def test_evse_test_02_eeprom_preserves_existing_and_writes_when_unprovisioned(tmp_path, monkeypatch):
+    if not EVSE_PROJECT_DIR.exists():
+        pytest.skip("projects/evse-board-pytest not present")
+
+    _, conftest_mod, cleanup = _load_evse_project_modules()
+    prev_conftest = sys.modules.get("conftest")
+    sys.modules["conftest"] = conftest_mod
+    try:
+        spec = importlib.util.spec_from_file_location("evse_test_02_eeprom_test", EVSE_PROJECT_DIR / "test_02_eeprom.py")
+        test_02_mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(test_02_mod)
+
+        pending_file = tmp_path / ".mes_pending_uuid.txt"
+        monkeypatch.setattr(test_02_mod, "PENDING_UUID_FILE", pending_file)
+
+        banner = (
+            "========================================================================\n"
+            "  evse-nvmem-tool      1.0.0\n"
+            "========================================================================\n"
+        )
+        target_uuid = "AEC422A4-8889-421A-92B5-FA3C6F775E22"
+        existing_sn = "TORADEX-2501-0000-BADC0FFE"
+
+        class _StatefulNvmemTransport:
+            def __init__(self, initial_serial: str) -> None:
+                self.serial = initial_serial
+                self.command_history: list[str] = []
+                self.is_connected = True
+
+            def safe_run(self, cmd: str, timeout_s: float = 30.0, check_exit_code: bool = False, **kwargs):
+                self.command_history.append(cmd)
+                if "serial get" in cmd:
+                    return CommandResult(cmd, f"{banner}{self.serial}\n", "", 0, True, 0.01)
+                if "serial set" in cmd:
+                    new_val = cmd.split("serial set", 1)[1].split("2>")[0].strip().strip("'")
+                    self.serial = new_val
+                    return CommandResult(cmd, f"{banner}Serial set to: {new_val}\n", "", 0, True, 0.01)
+                if "validate" in cmd:
+                    valid = not self.serial.startswith("UNPROVISIONED")
+                    out = f"{banner}Valid      : {'yes' if valid else 'no'}\nActive slot: {0 if valid else -1}\n"
+                    res = CommandResult(cmd, out, "", 0 if valid else 2, valid, 0.01)
+                    if check_exit_code and not res.ok:
+                        raise RuntimeError(f"validate failed: {out}")
+                    return res
+                res = CommandResult(cmd, "", "unexpected", 127, False, 0.01)
+                if check_exit_code:
+                    raise RuntimeError(f"unexpected cmd: {cmd}")
+                return res
+
+        mes_env = SimpleNamespace(
+            i2c_eeprom={
+                "carrier": I2cEepromConfig(
+                    enabled=True,
+                    bus=1,
+                    address="0x50",
+                    dut_device="/sys/bus/i2c/devices/1-0050/eeprom",
+                )
+            }
+        )
+
+        def _make_ctx():
+            mes_record = SimpleNamespace(context={})
+            fsm = SimpleNamespace(
+                context=SimpleNamespace(manifest=SimpleNamespace(evse_carrier_serial="UNKNOWN"), custom_data={})
+            )
+            sink = SimpleNamespace(context=SimpleNamespace(dut_manifest={}))
+            return mes_record, fsm, sink
+
+        def _make_request(force: bool):
+            return SimpleNamespace(
+                config=SimpleNamespace(
+                    getoption=lambda name, default=False: force if name == "--force-eeprom-overwrite" else default
+                )
+            )
+
+        # 1. Already-provisioned board without --force-eeprom-overwrite: preserve existing serial.
+        pending_file.write_text(target_uuid, encoding="utf-8")
+        t1 = _StatefulNvmemTransport(existing_sn)
+        rec1, fsm1, sink1 = _make_ctx()
+        test_02_mod.test_burn_uuid_to_carrier_eeprom(
+            request=_make_request(False),
+            mes_env=mes_env,
+            mes_record=rec1,
+            dut_transport=t1,
+            dut_state_machine=fsm1,
+            telemetry_sink=sink1,
+        )
+        assert not any("serial set" in c or "dd " in c for c in t1.command_history)
+        assert any("validate" in c for c in t1.command_history)
+        assert t1.serial == existing_sn
+        assert not pending_file.exists()
+        assert rec1.context["board_serial"] == existing_sn
+        assert fsm1.context.manifest.evse_carrier_serial == existing_sn
+        assert sink1.context.dut_manifest["evse_carrier_serial"] == existing_sn
+
+        # 2. Unprovisioned board: write pending UUID via evse-nvmem-tool serial set & validate.
+        pending_file.write_text(target_uuid, encoding="utf-8")
+        t2 = _StatefulNvmemTransport("UNPROVISIONED_15633747")
+        rec2, fsm2, sink2 = _make_ctx()
+        test_02_mod.test_burn_uuid_to_carrier_eeprom(
+            request=_make_request(False),
+            mes_env=mes_env,
+            mes_record=rec2,
+            dut_transport=t2,
+            dut_state_machine=fsm2,
+            telemetry_sink=sink2,
+        )
+        expected_set = f"evse-nvmem-tool --path /sys/bus/i2c/devices/1-0050/eeprom serial set '{target_uuid}'"
+        assert any(expected_set in c for c in t2.command_history)
+        assert any("validate" in c for c in t2.command_history)
+        assert t2.serial == target_uuid
+        assert not pending_file.exists()
+        assert rec2.context["board_serial"] == target_uuid
+
+        # 3. Provisioned board with --force-eeprom-overwrite=True: overwrite cleanly.
+        pending_file.write_text(target_uuid, encoding="utf-8")
+        t3 = _StatefulNvmemTransport(existing_sn)
+        rec3, fsm3, sink3 = _make_ctx()
+        test_02_mod.test_burn_uuid_to_carrier_eeprom(
+            request=_make_request(True),
+            mes_env=mes_env,
+            mes_record=rec3,
+            dut_transport=t3,
+            dut_state_machine=fsm3,
+            telemetry_sink=sink3,
+        )
+        assert any(expected_set in c for c in t3.command_history)
+        assert t3.serial == target_uuid
+        assert rec3.context["board_serial"] == target_uuid
+    finally:
+        if prev_conftest is None:
+            sys.modules.pop("conftest", None)
+        else:
+            sys.modules["conftest"] = prev_conftest
         cleanup()

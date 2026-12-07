@@ -31,19 +31,13 @@ def dut_manifest_scraper() -> Tuple[Type[ManifestScraper], Type[HardwareManifest
     """
     return (ManifestScraper, HardwareManifest)
 
-@pytest.fixture(scope='function')
-def dut_manifest(dut_transport: Any, dut_state_machine: Optional[EmbeddedLinuxStateMachine], dut_manifest_scraper: Tuple[Type[ManifestScraper], Type[HardwareManifest]], telemetry_sink: Optional[TelemetryExporter]) -> HardwareManifest:
-    """
-    Provides the indisputable hardware manifest of the active DUT.
-    Automatically caches the result per-session to save boot time, and securely
-    injects the Serial Number and BOM directly into the Telemetry stream.
-
-    The scraper class used is determined by the ``dut_manifest_scraper`` fixture,
-    which projects can override to supply a subclass with additional probing logic.
-
-    Thread-safe: uses a lock to prevent duplicate scrapes under pytest-xdist
-    thread-based parallelism.
-    """
+def ensure_dut_manifest_cached(
+    dut_transport: Any,
+    dut_state_machine: Optional[EmbeddedLinuxStateMachine],
+    dut_manifest_scraper: Tuple[Type[ManifestScraper], Type[HardwareManifest]],
+    telemetry_sink: Optional[TelemetryExporter],
+) -> HardwareManifest:
+    """Harvest the hardware manifest once when the DUT is in OS_USERLAND and sync telemetry."""
     global _cached_manifest
     if _cached_manifest:
         return _cached_manifest
@@ -76,6 +70,27 @@ def dut_manifest(dut_transport: Any, dut_state_machine: Optional[EmbeddedLinuxSt
             telemetry_sink.context.software_manifest = getattr(_cached_manifest, 'software_manifest', {})
             logger.info('live_telemetry_stream_updated_for_sn_serial_number', serial_number=_cached_manifest.serial_number)
         return _cached_manifest
+
+
+@pytest.fixture(scope='function')
+def dut_manifest(dut_transport: Any, dut_state_machine: Optional[EmbeddedLinuxStateMachine], dut_manifest_scraper: Tuple[Type[ManifestScraper], Type[HardwareManifest]], telemetry_sink: Optional[TelemetryExporter]) -> HardwareManifest:
+    """
+    Provides the indisputable hardware manifest of the active DUT.
+    Automatically caches the result per-session to save boot time, and securely
+    injects the Serial Number and BOM directly into the Telemetry stream.
+
+    The scraper class used is determined by the ``dut_manifest_scraper`` fixture,
+    which projects can override to supply a subclass with additional probing logic.
+
+    Thread-safe: uses a lock to prevent duplicate scrapes under pytest-xdist
+    thread-based parallelism.
+    """
+    return ensure_dut_manifest_cached(
+        dut_transport=dut_transport,
+        dut_state_machine=dut_state_machine,
+        dut_manifest_scraper=dut_manifest_scraper,
+        telemetry_sink=telemetry_sink,
+    )
 
 @pytest.fixture(scope='session', autouse=True)
 def _clear_manifest_cache() -> None:
