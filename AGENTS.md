@@ -63,6 +63,8 @@ Available CLI options (`src/pytest_mes_core/plugins/core_config.py`):
 | `--generate-mes-config` | `False` | Write default `station_env.toml` template and exit |
 | `--hold-on-fail` | `False` | Pause and keep hardware powered on when a test fails |
 | `--mock-hardware` | `False` | Inject `MockTransport` instead of physical serial/SSH links |
+| `--image-mode` | `debug` | Select `[image_profiles.<mode>]` profile (`debug` or `release`) |
+| `--os-password` | `None` | Root login password for `release` images (overrides `MES_OS_PASSWORD`) |
 | `--calibration-git-*` | `None` | Git auth flags for calibration repositories (`token`, `user`, `ignore-ssl`, `client-cert`, `client-key`) |
 
 ## 4. Station Configuration (`station_env.toml`)
@@ -72,8 +74,9 @@ Available CLI options (`src/pytest_mes_core/plugins/core_config.py`):
 - `[telemetry]`: `enabled`, `exporter_type`, `log_directory`
 - `[state_machine]`: `enabled`, `bootloader_prompt`, `os_login_prompt`, `os_shell_prompt`, `os_user`, `os_password`, `cold_boot_timeout_s`, `autoboot_enabled`, `target_voltage`, `gpio_reset_pin`, `gpio_recovery_pin`, `boot_straps_gpio_map`, `storage_data_encrypted`
 - `[psu_hardware]`: `enabled`, `vendor` (`"fnirsi"`, `"rigol"`, `"keysight"`), `serial_port` / `visa_resource`, `default_voltage`, `default_current`
-- `[host_serial.<key>]`: `port`, `baudrate`, `os_shell_prompt`, `bootloader_prompt`, `uboot_mode`
-- `[ssh_targets.<key>]`: `ip_address`, `user`, `password` / `key_filepath`, `port`
+- `[host_serial.<key>]`: `port`, `baudrate`, `timeout_s`, `os_shell_prompt`
+- `[ssh_targets.<key>]`: `ip_address`, `user`, `password` / `identity_file`, `port`
+- `[image_profiles.<mode>]`: `payload_uri`, `payload_sha256`, `immutable_rootfs`, `storage_data_encrypted`, `require_password`
 - Hardware tables: `[ethernet.<key>]`, `[can_bus.<key>]`, `[uart.<key>]`, `[usb_sd_mux.<key>]`, `[tezi_provisioning.<key>]`, `[probe_rs_targets.<key>]`, `[pyocd_targets.<key>]`, `[jtag_targets.<key>]`, `[microchip_targets.<key>]`, `[boot_profilers.<key>]`, `[host_mqtt.<key>]`, `[udp_logs.<key>]`, `[gpio_loopback.<key>]`, `[mmio_registers.<key>]`, `[i2c_eeprom.<key>]`, `[adc.<key>]`, `[dac.<key>]`, `[e_stop]`, `[bootstrap]`, `[time_sync]`
 
 ## 5. Pytest Fixtures, Markers, and Python APIs

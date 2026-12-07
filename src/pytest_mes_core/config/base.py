@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Dict, Literal, Optional
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
 class TimeDaemonType(str, Enum):
@@ -13,6 +13,7 @@ class TimeDaemonType(str, Enum):
 
 class BaseHardwareConfig(BaseModel):
     """Inherited by all physical device configs."""
+    model_config = ConfigDict(extra="forbid")
     enabled: bool = Field(default=True, description="If false, the framework ignores this device.")
     required: bool = Field(default=True, description="If true, bind failures are FATAL.")
 
@@ -27,6 +28,7 @@ class TelemetryConfig(BaseHardwareConfig):
     influx_url: Optional[str] = None
 
 class GitAuthConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     user: Optional[str] = Field(default=None, description="Git Username (for Basic Auth)")
     token: Optional[SecretStr] = Field(default=None, description="Git Bearer Token or Password")
     client_cert: Optional[str] = Field(default=None, description="Path to mutual TLS client certificate")
@@ -69,6 +71,7 @@ class StateMachineConfig(BaseHardwareConfig):
 
 
 class MqttBearerOverrideConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """
     Station-level MQTT bearer override.
 
@@ -92,3 +95,13 @@ class MqttBearerOverrideConfig(BaseModel):
         default="internet",
         description="APN for the installed SIM (e.g. 'internet' for Yettel Bulgaria).",
     )
+
+
+class ImageProfileConfig(BaseModel):
+    """Per-build software overrides selected via --image-mode."""
+    model_config = ConfigDict(extra="forbid")
+    payload_uri: Optional[str] = Field(default=None, description="TEZI payload path or URL for this image mode.")
+    payload_sha256: Optional[str] = Field(default=None, description="Expected SHA-256 hex digest for remote payloads.")
+    immutable_rootfs: Optional[bool] = Field(default=None, description="True for read-only dm-verity rootfs (RELEASE); False for rw ext4 (DEBUG).")
+    storage_data_encrypted: Optional[str] = Field(default=None, description="Expected encrypted /data device mapper path; empty string disables check.")
+    require_password: bool = Field(default=False, description="True when serial root login requires a password from MES_OS_PASSWORD or --os-password.")

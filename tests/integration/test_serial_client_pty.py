@@ -26,10 +26,9 @@ from pytest_mes_core.transports.serial_client import EphemeralSerialClient
 def _make_cfg(slave_name: str, prompt: str = "root@board:~#") -> StateMachineConfig:
     """Build a StateMachineConfig that points at our PTY slave."""
     cfg = StateMachineConfig(
-        port=slave_name,         # StateMachineConfig inherits from BaseHardwareConfig
         os_shell_prompt=prompt,
     )
-    # StateMachineConfig doesn't have a 'port' field — inject it dynamically
+    # StateMachineConfig doesn't have a 'port' field -- inject it dynamically
     object.__setattr__(cfg, "port", slave_name)
     object.__setattr__(cfg, "baudrate", 115200)
     object.__setattr__(cfg, "timeout_s", 1.0)

@@ -1,6 +1,7 @@
 from .base import (
     BaseHardwareConfig,
     GitAuthConfig,
+    ImageProfileConfig,
     MqttBearerOverrideConfig,
     StateMachineConfig,
     StationMetaConfig,
@@ -52,7 +53,7 @@ from .station import StationEnvironment, load_toml_config
 
 __all__ = [
     "BaseHardwareConfig", "StationMetaConfig", "TelemetryConfig", "StateMachineConfig",
-    "TimeDaemonType", "GitAuthConfig", "MqttBearerOverrideConfig",
+    "TimeDaemonType", "GitAuthConfig", "ImageProfileConfig", "MqttBearerOverrideConfig",
     "EthernetConfig", "CanConfig", "UartConfig", "I2cEepromConfig",
     "MtdFlashConfig", "BlockStorageConfig", "EfuseConfig", "IioAdcConfig", "IioDacConfig",
     "GpioEdgeConfig", "GpioLedConfig", "GpioLoopbackConfig", "SshTargetConfig",

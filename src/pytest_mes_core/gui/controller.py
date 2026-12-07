@@ -33,7 +33,14 @@ class MesTestController:
             self._lock_loop = loop
         return self._lock
 
-    async def start_test(self, project_path: str, operator_id: str, env_config: Optional[str] = None):
+    async def start_test(
+        self,
+        project_path: str,
+        operator_id: str,
+        env_config: Optional[str] = None,
+        extra_args: Optional[list[str]] = None,
+        extra_env: Optional[dict[str, str]] = None,
+    ):
         async with self._get_lock():
             if self.is_running:
                 raise RuntimeError("A test is already running.")
@@ -41,12 +48,20 @@ class MesTestController:
             cmd = [sys.executable, "-m", "pytest", project_path, "-p", "mes_core", f"--operator-id={operator_id}"]
             if env_config:
                 cmd.append(f"--env-config={env_config}")
+            if extra_args:
+                cmd.extend(extra_args)
+
+            sub_env = None
+            if extra_env:
+                sub_env = os.environ.copy()
+                sub_env.update(extra_env)
 
             try:
                 self.process = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
+                    env=sub_env,
                     start_new_session=True,
                 )
                 self.is_running = True

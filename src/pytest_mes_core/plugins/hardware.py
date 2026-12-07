@@ -50,6 +50,9 @@ def psu_hardware(request: pytest.FixtureRequest, mes_env: StationEnvironment) ->
             current_amps = psu_hardware.measure_current()
             assert current_amps < 0.050, "Sleep current exceeds 50mA limit!"
     """
+    if request.config.getoption('--mock-hardware'):
+        yield None
+        return
     if not mes_env.psu_hardware or not mes_env.psu_hardware.enabled:
         yield None
         return
@@ -112,25 +115,29 @@ def psu_hardware(request: pytest.FixtureRequest, mes_env: StationEnvironment) ->
                 logger.warning('psu_close_failed_on_teardown', error=str(e))
 
 @pytest.fixture(scope='session')
-def ssh_client(mes_env: StationEnvironment) -> Optional[EphemeralSSHClient]:
+def ssh_client(request: pytest.FixtureRequest, mes_env: StationEnvironment) -> Optional[EphemeralSSHClient]:
     """
     Initializes the high-speed Ethernet/SSH transport client.
 
     Returns:
         Optional[EphemeralSSHClient]: The SSH client configured with the DUT's IP, or None.
     """
+    if request.config.getoption('--mock-hardware'):
+        return None
     if 'primary' in mes_env.ssh_targets and mes_env.ssh_targets['primary'].enabled:
         return EphemeralSSHClient(mes_env.ssh_targets['primary'])
     return None
 
 @pytest.fixture(scope='session')
-def serial_client(mes_env: StationEnvironment) -> Optional[EphemeralSerialClient]:
+def serial_client(request: pytest.FixtureRequest, mes_env: StationEnvironment) -> Optional[EphemeralSerialClient]:
     """
     Initializes the low-level UART/Serial transport client.
 
     Returns:
         Optional[EphemeralSerialClient]: The Serial client configured with the debug COM port, or None.
     """
+    if request.config.getoption('--mock-hardware'):
+        return None
     if 'debug_port' in mes_env.host_serial and mes_env.host_serial['debug_port'].enabled:
         return EphemeralSerialClient(mes_env.host_serial['debug_port'])
     return None
@@ -166,8 +173,12 @@ def dut_transport(request: pytest.FixtureRequest, mes_env: StationEnvironment, s
         from pytest_mes_core.transports.mock import MockTransport
         transport: Any = MockTransport()
         transport.connect()
-        yield transport
-        transport.disconnect()
+        request.config._mes_dut_transport = transport
+        try:
+            yield transport
+        finally:
+            request.config._mes_dut_transport = None
+            transport.disconnect()
         return
     if ssh_client and serial_client:
         transport = FailoverTransport(primary=ssh_client, fallback=serial_client)
@@ -192,9 +203,11 @@ def dut_transport(request: pytest.FixtureRequest, mes_env: StationEnvironment, s
         if isinstance(transport, FailoverTransport):
             transport.is_failed_over = not bool(ssh_client and ssh_client.is_connected)
             transport._start_recovery_thread()
+    request.config._mes_dut_transport = transport
     try:
         yield transport
     finally:
+        request.config._mes_dut_transport = None
         transport.disconnect()
 
 def _is_port_open(ip: str, port: int) -> bool:

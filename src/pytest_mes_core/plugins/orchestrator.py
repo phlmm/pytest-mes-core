@@ -5,7 +5,7 @@ This module integrates the core Finite State Machine (FSM) into the Pytest lifec
 It provides the master session-level state machine and an automatic wrapper fixture
 that enforces physical hardware states before a test is allowed to execute.
 """
-from typing import Generator, Optional
+from typing import Any, Generator, Optional
 
 import pytest
 import structlog
@@ -13,7 +13,7 @@ import structlog
 from pytest_mes_core.config import StationEnvironment
 from pytest_mes_core.instruments.power_supplies import ScpiPowerSupply
 from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine
-from pytest_mes_core.transports import EphemeralSerialClient, EphemeralSSHClient
+from pytest_mes_core.transports import EphemeralSerialClient, EphemeralSSHClient, FailoverTransport
 
 logger = structlog.get_logger('mes_core.orchestrator')
 
@@ -37,6 +37,13 @@ def _resolve_target_state_name(marker: Optional[pytest.Mark]) -> str:
     if target is None:
         return 'OS_USERLAND'
     return target.name if hasattr(target, 'name') else str(target)
+
+
+def _promote_failover_if_primary_ready(config: Any) -> None:
+    """Promote FailoverTransport to primary immediately once SSH connects."""
+    t = getattr(config, '_mes_dut_transport', None)
+    if isinstance(t, FailoverTransport) and t.is_failed_over and t.primary.is_connected:
+        t.is_failed_over = False
 
 @pytest.fixture(scope='session')
 def dut_state_machine(request: pytest.FixtureRequest, mes_env: StationEnvironment, psu_hardware: Optional[ScpiPowerSupply], serial_client: Optional[EphemeralSerialClient], ssh_client: Optional[EphemeralSSHClient]) -> Generator[Optional[EmbeddedLinuxStateMachine], None, None]:
@@ -66,6 +73,18 @@ def dut_state_machine(request: pytest.FixtureRequest, mes_env: StationEnvironmen
         return
     boot_profiler_cfg = mes_env.boot_profilers.get('linux_boot') if mes_env.boot_profilers else None
     sm = EmbeddedLinuxStateMachine(psu=psu_hardware, serial=serial_client, ssh=ssh_client, cfg=mes_env.state_machine, boot_profiler_cfg=boot_profiler_cfg, verbose=request.config.getoption('verbose') >= 1)
+    mux_cfg = None
+    if mes_env.usb_sd_mux:
+        preferred_mux = mes_env.usb_sd_mux.get('factory_media')
+        if preferred_mux and preferred_mux.enabled:
+            mux_cfg = preferred_mux
+        else:
+            mux_cfg = next((m for m in mes_env.usb_sd_mux.values() if m.enabled), None)
+    if mux_cfg and mux_cfg.recovery_gpio is not None:
+        from pytest_mes_core.host_adapters.sd_mux import HostUsbSdMuxAdapter, SdMuxRecoveryStrategy
+        latch_s = max(5.0, float(getattr(mes_env.state_machine, 'recovery_latch_time_s', 5.0)))
+        sm.recovery_strategy = SdMuxRecoveryStrategy(HostUsbSdMuxAdapter(mux_cfg), latch_time_s=latch_s)
+        logger.info('sd_mux_recovery_strategy_injected', gpio=mux_cfg.recovery_gpio, serial_id=mux_cfg.serial_id, latch_time_s=latch_s)
     try:
         yield sm
     finally:
@@ -125,6 +144,7 @@ def enforce_physical_state(request: pytest.FixtureRequest, dut_state_machine: Op
                     dut_state_machine.boot_to_os()
                 else:
                     logger.debug('board_is_already_in_current_state_name_and_heartbeat_ok_bypassing_boot_sequence', current_state_name=current_state_name)
+                _promote_failover_if_primary_ready(request.config)
             else:
                 logger.debug('board_is_already_in_current_state_name_bypassing_boot_sequence', current_state_name=current_state_name)
         elif target_state_name == 'POWER_OFF':
@@ -135,6 +155,7 @@ def enforce_physical_state(request: pytest.FixtureRequest, dut_state_machine: Op
             dut_state_machine.boot_to_bootloader()
         elif target_state_name == 'OS_USERLAND':
             dut_state_machine.boot_to_os()
+            _promote_failover_if_primary_ready(request.config)
         elif target_state_name == 'RECOVERY':
             dut_state_machine.boot_to_recovery()
         else:
@@ -142,6 +163,7 @@ def enforce_physical_state(request: pytest.FixtureRequest, dut_state_machine: Op
     elif current_state_name == 'DIRTY':
         logger.info('recovering_dirty_board_to_os_userland')
         dut_state_machine.boot_to_os()
+        _promote_failover_if_primary_ready(request.config)
 
     yield
     rep_setup = getattr(request.node, 'rep_setup', None)

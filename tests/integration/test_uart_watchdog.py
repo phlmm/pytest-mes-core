@@ -15,7 +15,7 @@ def test_uart_watchdog_integration_with_pty():
     slave_name = os.ttyname(slave_fd)
 
     # 1. Spin up the Serial Client pointing to our Virtual UART
-    cfg = HostSerialConfig(port=slave_name, baudrate=115200, execution_lock_timeout_s=2.0)
+    cfg = HostSerialConfig(port=slave_name, baudrate=115200, timeout_s=2.0)
     client = EphemeralSerialClient(cfg)
 
     from pytest_mes_core.events import bus, hookimpl

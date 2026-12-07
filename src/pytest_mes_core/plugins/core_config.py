@@ -12,10 +12,11 @@ import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 import pytest
 import structlog
+from pydantic import SecretStr
 
 from pytest_mes_core.config import StationEnvironment, load_toml_config
 from pytest_mes_core.host_adapters.diagnostics import ResourceDiagnostics
@@ -76,6 +77,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption('--generate-mes-config', action='store_true', help='Generates a default TOML template and exits.')
     group.addoption('--hold-on-fail', action='store_true', help='Ergonomic debugging flag. Pauses execution and keeps hardware powered on if a test fails.')
     group.addoption('--mock-hardware', action='store_true', default=False, help='Bypasses physical transports. Injects a Mock Transport for CI/CD pipeline testing.')
+    group.addoption('--image-mode', action='store', default='debug', choices=('debug', 'release'), help='Image profile to apply from [image_profiles.<mode>] (debug or release).')
+    group.addoption('--os-password', action='store', default=None, help='Root login password for RELEASE images (overrides MES_OS_PASSWORD).')
     group.addoption('--calibration-git-token', action='store', default=None, help='Git Bearer Token for cloning the calibration values repository.')
     group.addoption('--calibration-git-user', action='store', default=None, help='Git Username for Basic Authentication (paired with token/password).')
     group.addoption('--calibration-git-ignore-ssl', action='store_true', default=False, help='Disable SSL certificate verification when cloning the calibration repo.')
@@ -127,6 +130,45 @@ def telemetry_sink(request: pytest.FixtureRequest) -> Optional[TelemetryExporter
     Provides direct access to the active telemetry pipeline exporter.
     """
     return getattr(request.config, '_mes_telemetry_sink', None)
+
+
+def apply_image_profile(
+    bom: StationEnvironment,
+    image_mode: str,
+    cli_os_password: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> None:
+    """Apply [image_profiles.<mode>] settings onto a loaded StationEnvironment."""
+    if not bom.image_profiles:
+        return
+    profile = bom.image_profiles.get(image_mode)
+    if profile is None:
+        raise ValueError(
+            f"Unknown image_mode {image_mode!r}; expected one of {sorted(bom.image_profiles.keys())}."
+        )
+    if profile.payload_uri is not None:
+        for tezi_cfg in bom.tezi_provisioning.values():
+            tezi_cfg.payload_uri = profile.payload_uri
+            if profile.payload_sha256 is not None:
+                tezi_cfg.payload_sha256 = profile.payload_sha256
+            tezi_cfg.validate_crypto_requirements()
+    if bom.state_machine is not None:
+        if profile.immutable_rootfs is not None:
+            bom.state_machine.immutable_rootfs = profile.immutable_rootfs
+        if profile.storage_data_encrypted is not None:
+            bom.state_machine.storage_data_encrypted = profile.storage_data_encrypted or None
+        if profile.require_password:
+            env_map = os.environ if env is None else env
+            resolved_pw = cli_os_password or env_map.get('MES_OS_PASSWORD')
+            if resolved_pw:
+                bom.state_machine.os_password = SecretStr(resolved_pw)
+            elif bom.state_machine.os_password is None:
+                logger.warning(
+                    'release_profile_no_os_password',
+                    hint='Set MES_OS_PASSWORD or --os-password for UART login; baked SSH key auth still works if OS is already booted',
+                )
+        else:
+            bom.state_machine.os_password = None
 
 def pytest_configure(config: pytest.Config) -> None:
     """
@@ -208,6 +250,12 @@ def pytest_configure(config: pytest.Config) -> None:
     if toml_path.exists():
         try:
             bom = load_toml_config(toml_path, StationEnvironment)
+            image_mode = str(config.getoption('--image-mode', default='debug') or 'debug').lower()
+            try:
+                apply_image_profile(bom, image_mode=image_mode, cli_os_password=config.getoption('--os-password', default=None))
+            except ValueError as e:
+                pytest.exit(f'[CONFIG FATAL] {e}', returncode=2)
+            config._mes_image_mode = image_mode
             config._mes_bom = bom
             _arm_estop_watchdog(bom, config)
             session_id = str(uuid.uuid4())
@@ -219,6 +267,8 @@ def pytest_configure(config: pytest.Config) -> None:
                 dut_serial=config.getoption('--board-serial', default='UNKNOWN'),
                 work_order=config.getoption('--work-order', default='UNKNOWN'),
             )
+            if bom.image_profiles:
+                ctx.dut_manifest['image_mode'] = image_mode.upper()
             setattr(ctx, 'run_id', session_id)
             if bom.telemetry.exporter_type == 'jsonl':
                 target_dir = Path(bom.telemetry.log_directory) if bom.telemetry.log_directory else Path('artifacts/evse_telemetry')
@@ -251,6 +301,8 @@ def pytest_configure(config: pytest.Config) -> None:
                 metadata['Run UUID'] = session_id
                 metadata['Board Serial'] = ctx.dut_serial
                 metadata['Work Order'] = ctx.work_order
+                if bom.image_profiles:
+                    metadata['Image Mode'] = image_mode.upper()
                 metadata['Test Timestamp'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             logger.info('bootstrapping_mes_session_for_jig_jig_id', jig_id=bom.station_meta.jig_id)
         except pytest.exit.Exception:

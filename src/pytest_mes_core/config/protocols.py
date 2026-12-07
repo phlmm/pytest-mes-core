@@ -10,6 +10,7 @@ from pytest_mes_core.config.base import BaseHardwareConfig, TimeDaemonType
 class I2cEepromConfig(BaseHardwareConfig):
     bus: int
     address: str
+    dut_device: Optional[str] = Field(default=None, description="Optional fixed target sysfs or /dev path for the EEPROM.")
     test_register: str = "0x00"
     num_bytes: int = Field(default=16, gt=0)
     page_size_bytes: int = Field(default=16, gt=0)

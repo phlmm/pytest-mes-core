@@ -805,9 +805,13 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
     def event_wait_for_os_shell(self, flush: bool=True) -> None:
         """Asynchronous event-driven OS boot monitor."""
         logger.info('waiting_for_linux_userland')
-        prompts: Dict[str, bytes] = {'shell': self.cfg.os_shell_prompt.encode('utf-8'), 'login': self.cfg.os_login_prompt.encode('utf-8'), 'bootloader': self.cfg.bootloader_prompt.encode('utf-8')}
-        if self.cfg.os_password:
-            prompts['password'] = self.cfg.os_password_prompt.encode('utf-8')
+        pw_prompt = self.cfg.os_password_prompt if isinstance(getattr(self.cfg, 'os_password_prompt', None), str) else 'Password:'
+        prompts: Dict[str, bytes] = {
+            'shell': self.cfg.os_shell_prompt.encode('utf-8'),
+            'login': self.cfg.os_login_prompt.encode('utf-8'),
+            'password': pw_prompt.encode('utf-8'),
+            'bootloader': self.cfg.bootloader_prompt.encode('utf-8'),
+        }
         milestones = self.boot_profiler_cfg.milestones.copy() if self.boot_profiler_cfg else {}
         stream = self.event_stream.open(prompts=prompts, timeout_s=self.cfg.cold_boot_timeout_s, milestones=milestones, flush=flush, active_ping_char=b'\n')
         try:
@@ -827,8 +831,15 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
                         self.serial.write_line(self.cfg.os_user or 'root')
                         self.serial.parser.clear_buffer()
                     elif event.prompt_type == 'password':
+                        pw = self.cfg.get_os_password() if self.cfg.os_password else None
+                        if not isinstance(pw, str) or not pw:
+                            raise StateMachineError(
+                                'DUT prompted for root password (RELEASE image detected), '
+                                'but no os_password is configured. Set MES_OS_PASSWORD or pass '
+                                '--os-password with --image-mode=release.'
+                            )
                         time.sleep(0.1)
-                        self.serial.write_line(self.cfg.get_os_password() or '', sensitive=True)
+                        self.serial.write_line(pw, sensitive=True)
                         self.serial.parser.clear_buffer()
                     elif event.prompt_type == 'bootloader':
                         logger.warning('interrupted_autoboot_injecting_boot_command')
@@ -909,6 +920,8 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
                         asyncio.run(validator(self))
                     else:
                         validator(self)
+                except StateMachineError:
+                    raise
                 except Exception as e:
                     logger.error('custom_context_validator_failed', error=str(e))
             return

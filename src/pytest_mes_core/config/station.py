@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from pytest_mes_core.config.base import (
     GitAuthConfig,
+    ImageProfileConfig,
     MqttBearerOverrideConfig,
     StateMachineConfig,
     StationMetaConfig,
@@ -96,6 +97,7 @@ class StationEnvironment(BaseModel):
     bootstrap: Optional[BootstrapConfig] = None
     time_sync: Optional[TimeSyncConfig] = None
     mqtt_bearer_override: Optional[MqttBearerOverrideConfig] = None
+    image_profiles: Dict[str, ImageProfileConfig] = Field(default_factory=dict)
 
 def load_toml_config(filepath: Path, config_model: Type[T]) -> T:
     """Parses and strictly validates the TOML environment file."""
