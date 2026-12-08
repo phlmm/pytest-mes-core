@@ -1,5 +1,7 @@
 import base64
 import importlib.util
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,11 +17,23 @@ EVSE_PROJECT_DIR = Path(__file__).resolve().parents[2] / "projects" / "evse-boar
 def _load_test_08():
     if not EVSE_PROJECT_DIR.exists():
         pytest.skip("projects/evse-board-pytest not present")
-    spec = importlib.util.spec_from_file_location("evse_test_08_cal", EVSE_PROJECT_DIR / "test_08_calibration.py")
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
-    return mod
+    prev_manifest = sys.modules.get("manifest")
+    m_spec = importlib.util.spec_from_file_location("manifest", EVSE_PROJECT_DIR / "manifest.py")
+    m_mod = importlib.util.module_from_spec(m_spec)
+    assert m_spec.loader is not None
+    sys.modules["manifest"] = m_mod
+    try:
+        m_spec.loader.exec_module(m_mod)
+        spec = importlib.util.spec_from_file_location("evse_test_08_cal", EVSE_PROJECT_DIR / "test_08_calibration.py")
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        if prev_manifest is None:
+            sys.modules.pop("manifest", None)
+        else:
+            sys.modules["manifest"] = prev_manifest
 
 
 def _valid_cal_dict(**overrides) -> dict:
@@ -119,10 +133,8 @@ def test_parse_nvmem_cal_dump():
     assert parsed["HVMEAS_Vos"] == pytest.approx(-1.9)
 
 
-def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(monkeypatch):
-    mod = _load_test_08()
-
-    cal_txt = "\n".join(
+def _make_cal_txt() -> str:
+    return "\n".join(
         [
             "# This is for S/N - 007",
             "[CalibrationValues]",
@@ -143,20 +155,11 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
         ]
     )
 
-    git_invocations = []
 
-    def _fake_git_run(cmd, check=False, env=None, capture_output=True, text=True):
-        git_invocations.append((cmd, env))
-        target_dir = Path(cmd[-1])
-        cal_dir = target_dir / "DCCC" / "R1.1"
-        cal_dir.mkdir(parents=True, exist_ok=True)
-        (cal_dir / "SN_007_CalibrationValues.txt").write_text(cal_txt, encoding="utf-8")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(mod.subprocess, "run", _fake_git_run)
-
+def _make_fake_cal_transport(mod, initial_serial: str = "TORADEX-2501-0000-BADC0DE00001", mismatch_dump: bool = False):
     class _FakeCalTransport:
-        def __init__(self, mismatch_dump: bool = False) -> None:
+        def __init__(self) -> None:
+            self.nvmem_serial = initial_serial
             self.mismatch_dump = mismatch_dump
             self.command_history: list[str] = []
             self.b64_buffers: dict[str, str] = {}
@@ -203,6 +206,12 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
                 decoded = base64.b64decode(self.b64_buffers[b64_path]).decode("utf-8")
                 self.files[target_path] = decoded
                 return CommandResult(cmd, "", "", 0, True, 0.01)
+            if " serial get" in cmd:
+                return CommandResult(cmd, f"====\n{self.nvmem_serial}\n", "", 0, True, 0.01)
+            if " serial set " in cmd:
+                new_serial = cmd.split(" serial set ", 1)[1].split("'", 2)[1]
+                self.nvmem_serial = new_serial
+                return CommandResult(cmd, f"====\nSerial set to: {self.nvmem_serial}\n", "", 0, True, 0.01)
             if " cal load " in cmd:
                 ini_path = cmd.split(" cal load ", 1)[1].split()[0]
                 parser = mod._new_ini_parser()
@@ -220,12 +229,18 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
                     0.01,
                 )
             if " validate" in cmd:
-                return CommandResult(cmd, "Valid      : yes\nActive slot: 0\n", "", 0, True, 0.01)
+                valid = not self.nvmem_serial.startswith("UNPROVISIONED") or bool(self.nvmem_cals)
+                out = f"Valid      : {'yes' if valid else 'no'}\nActive slot: {0 if valid else -1}\n"
+                res = CommandResult(cmd, out, "", 0 if valid else 2, valid, 0.01)
+                if check_exit_code and not res.ok:
+                    raise RuntimeError(f"validate failed: {out}")
+                return res
             if " cal dump" in cmd:
                 lines = [
                     "========================================================================",
                     "  evse-nvmem-tool 1.0.0",
                     "========================================================================",
+                    f"Serial : {self.nvmem_serial}",
                     "Calibrations:",
                 ]
                 for idx, (k, v) in enumerate(self.nvmem_cals.items(), start=1):
@@ -236,6 +251,10 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
                 return CommandResult(cmd, "", "", 0, True, 0.01)
             return CommandResult(cmd, "", "unexpected", 1, False, 0.01)
 
+    return _FakeCalTransport()
+
+
+def _make_cal_ctx(board_serial: str = "UNKNOWN", force_overwrite: bool = False):
     mes_env = SimpleNamespace(
         i2c_eeprom={
             "carrier": I2cEepromConfig(
@@ -246,9 +265,10 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
             )
         }
     )
-
     options = {
         "--hw-sn": "7",
+        "--board-serial": board_serial,
+        "--force-eeprom-overwrite": force_overwrite,
         "--calibration-git-user": None,
         "--calibration-git-ignore-ssl": False,
         "--calibration-git-token": None,
@@ -256,30 +276,55 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
         "--calibration-client-key": None,
         "verbose": 0,
     }
+    sink = SimpleNamespace(context=SimpleNamespace(dut_manifest={}))
     request = SimpleNamespace(
         config=SimpleNamespace(
             getoption=lambda name, default=None: options.get(name, default),
             _mes_bom=SimpleNamespace(git_auth=None),
             _metadata={},
-            _mes_telemetry_sink=SimpleNamespace(context=SimpleNamespace(dut_manifest={})),
+            _mes_telemetry_sink=sink,
         )
     )
-    mes_record = SimpleNamespace(metrics={})
-    capfd = SimpleNamespace(disabled=lambda: SimpleNamespace(__enter__=lambda s: None, __exit__=lambda *a: False))
+    mes_record = SimpleNamespace(metrics={}, context={})
+    fsm = SimpleNamespace(
+        context=SimpleNamespace(manifest=SimpleNamespace(evse_carrier_serial="UNKNOWN"), custom_data={})
+    )
+    capfd = SimpleNamespace(disabled=nullcontext)
+    return mes_env, request, mes_record, fsm, sink, capfd
 
-    transport = _FakeCalTransport()
+
+def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(monkeypatch):
+    mod = _load_test_08()
+    cal_txt = _make_cal_txt()
+    git_invocations = []
+
+    def _fake_git_run(cmd, check=False, env=None, capture_output=True, text=True):
+        git_invocations.append((cmd, env))
+        target_dir = Path(cmd[-1])
+        cal_dir = target_dir / "DCCC" / "R1.1"
+        cal_dir.mkdir(parents=True, exist_ok=True)
+        (cal_dir / "SN_007_CalibrationValues.txt").write_text(cal_txt, encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_git_run)
+
+    mes_env, request, mes_record, fsm, sink, capfd = _make_cal_ctx(board_serial="UNKNOWN", force_overwrite=False)
+    transport = _make_fake_cal_transport(mod, initial_serial="TORADEX-2501-0000-BADC0DE00001")
     mod.test_apply_calibration_values(
         mes_env=mes_env,
         dut_transport=transport,
         mes_record=mes_record,
         request=request,
         capfd=capfd,
+        dut_state_machine=fsm,
+        telemetry_sink=sink,
     )
 
     assert git_invocations
     clone_cmd, clone_env = git_invocations[0]
     assert clone_cmd[-2] == "git@jirasrv.int.daisytechbg.com:stations/dc/calibrationvalues.git"
     assert clone_env["GIT_TERMINAL_PROMPT"] == "0"
+    assert not any(" serial set " in c for c in transport.command_history)
 
     pcb_ini = transport.files["/data/var/SECC_PCB_Test/SECC_PCB_Test.ini"]
     assert "[STATION]" in pcb_ini
@@ -288,6 +333,11 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
 
     secc_ini = transport.files["/data/var/SECC_DC_Server/SECC_DC_Server.ini"]
     assert "HVMEAS_Vos= -1.9" in secc_ini
+
+    evse_ini = transport.files["/data/var/EVSE_Service/EVSE_Service.ini"]
+    assert "DevSerial = TORADEX-2501-0000-BADC0DE00001" in evse_ini
+    assert "HW_SN_CARRIER= 7" in evse_ini
+    assert sink.context.dut_manifest["evse_carrier_serial"] == "TORADEX-2501-0000-BADC0DE00001"
 
     assert any(
         "evse-nvmem-tool --path /sys/bus/i2c/devices/1-0050/eeprom cal load /data/var/SECC_DC_Server/SECC_DC_Server.ini"
@@ -301,12 +351,117 @@ def test_apply_calibration_values_updates_inis_and_nvmem_and_restarts_services(m
     assert restart_idx > dump_idx
     assert mes_record.metrics["calib_HVMEAS_Vos"] == pytest.approx(-1.9)
 
-    bad_transport = _FakeCalTransport(mismatch_dump=True)
+    bad_transport = _make_fake_cal_transport(mod, mismatch_dump=True)
     with pytest.raises(AssertionError, match="NVMEM mismatch"):
         mod.test_apply_calibration_values(
             mes_env=mes_env,
             dut_transport=bad_transport,
-            mes_record=SimpleNamespace(metrics={}),
+            mes_record=SimpleNamespace(metrics={}, context={}),
             request=request,
             capfd=capfd,
+            dut_state_machine=fsm,
+            telemetry_sink=sink,
         )
+
+
+def test_apply_calibration_values_provisions_dut_serial_and_handles_overwrite_and_tty(monkeypatch):
+    mod = _load_test_08()
+    cal_txt = _make_cal_txt()
+    git_invocations = []
+
+    def _fake_git_run(cmd, check=False, env=None, capture_output=True, text=True):
+        git_invocations.append((cmd, env))
+        target_dir = Path(cmd[-1])
+        cal_dir = target_dir / "DCCC" / "R1.1"
+        cal_dir.mkdir(parents=True, exist_ok=True)
+        (cal_dir / "SN_007_CalibrationValues.txt").write_text(cal_txt, encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_git_run)
+
+    # 1. Unprovisioned EEPROM + --board-serial: write serial + 13 calibrations + update INI & genealogy.
+    target_sn = "TORADEX-0CCF-4CC1-97D5-AE03C0DCEA05"
+    mes_env1, req1, rec1, fsm1, sink1, capfd1 = _make_cal_ctx(board_serial=target_sn, force_overwrite=False)
+    t1 = _make_fake_cal_transport(mod, initial_serial="UNPROVISIONED_15633747")
+    mod.test_apply_calibration_values(
+        mes_env=mes_env1,
+        dut_transport=t1,
+        mes_record=rec1,
+        request=req1,
+        capfd=capfd1,
+        dut_state_machine=fsm1,
+        telemetry_sink=sink1,
+    )
+    expected_set = f"evse-nvmem-tool --path /sys/bus/i2c/devices/1-0050/eeprom serial set '{target_sn}'"
+    assert any(expected_set in c for c in t1.command_history)
+    assert len(t1.nvmem_cals) == 13
+    assert t1.nvmem_serial == target_sn
+    assert any(" validate" in c for c in t1.command_history)
+    assert any(" cal dump" in c for c in t1.command_history)
+    assert "DevSerial = TORADEX-0CCF-4CC1-97D5-AE03C0DCEA05" in t1.files["/data/var/EVSE_Service/EVSE_Service.ini"]
+    assert rec1.context["board_serial"] == target_sn
+    assert fsm1.context.manifest.evse_carrier_serial == target_sn
+    assert sink1.context.dut_manifest["evse_carrier_serial"] == target_sn
+
+    # 2. Provisioned EEPROM + --board-serial + --force-eeprom-overwrite=False: preserve existing serial.
+    existing_sn = "TORADEX-2501-0000-BADC0DE00001"
+    mes_env2, req2, rec2, fsm2, sink2, capfd2 = _make_cal_ctx(board_serial="TORADEX-NEW-0001", force_overwrite=False)
+    t2 = _make_fake_cal_transport(mod, initial_serial=existing_sn)
+    mod.test_apply_calibration_values(
+        mes_env=mes_env2,
+        dut_transport=t2,
+        mes_record=rec2,
+        request=req2,
+        capfd=capfd2,
+        dut_state_machine=fsm2,
+        telemetry_sink=sink2,
+    )
+    assert not any(" serial set " in c for c in t2.command_history)
+    assert t2.nvmem_serial == existing_sn
+    assert rec2.context["board_serial"] == existing_sn
+    assert sink2.context.dut_manifest["evse_carrier_serial"] == existing_sn
+
+    # 3. Provisioned EEPROM + --board-serial + --force-eeprom-overwrite=True: overwrite serial.
+    mes_env3, req3, rec3, fsm3, sink3, capfd3 = _make_cal_ctx(board_serial="TORADEX-NEW-0001", force_overwrite=True)
+    t3 = _make_fake_cal_transport(mod, initial_serial=existing_sn)
+    mod.test_apply_calibration_values(
+        mes_env=mes_env3,
+        dut_transport=t3,
+        mes_record=rec3,
+        request=req3,
+        capfd=capfd3,
+        dut_state_machine=fsm3,
+        telemetry_sink=sink3,
+    )
+    assert any(
+        "evse-nvmem-tool --path /sys/bus/i2c/devices/1-0050/eeprom serial set 'TORADEX-NEW-0001'" in c
+        for c in t3.command_history
+    )
+    assert t3.nvmem_serial == "TORADEX-NEW-0001"
+    assert rec3.context["board_serial"] == "TORADEX-NEW-0001"
+    assert sink3.context.dut_manifest["evse_carrier_serial"] == "TORADEX-NEW-0001"
+
+    # 4. Unprovisioned EEPROM + --board-serial="UNKNOWN" + no TTY: fail fast before git clone.
+    git_invocations.clear()
+    monkeypatch.delenv("EVSE_BOARD_SERIAL", raising=False)
+    real_open = open
+
+    def _no_tty_open(file, *args, **kwargs):
+        if str(file) == "/dev/tty":
+            raise OSError("No such device or address")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", _no_tty_open)
+    mes_env4, req4, rec4, fsm4, sink4, capfd4 = _make_cal_ctx(board_serial="UNKNOWN", force_overwrite=False)
+    t4 = _make_fake_cal_transport(mod, initial_serial="UNPROVISIONED_15633747")
+    with pytest.raises(pytest.fail.Exception):
+        mod.test_apply_calibration_values(
+            mes_env=mes_env4,
+            dut_transport=t4,
+            mes_record=rec4,
+            request=req4,
+            capfd=capfd4,
+            dut_state_machine=fsm4,
+            telemetry_sink=sink4,
+        )
+    assert git_invocations == []

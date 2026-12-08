@@ -491,139 +491,18 @@ def test_boot_then_teardown(dut_state_machine):
     result.assert_outcomes(passed=1, errors=0)
 
 
-def test_evse_test_02_eeprom_preserves_existing_and_writes_when_unprovisioned(tmp_path, monkeypatch):
+def test_evse_legacy_tezi_devserial_and_test_02_removed():
     if not EVSE_PROJECT_DIR.exists():
         pytest.skip("projects/evse-board-pytest not present")
 
     _, conftest_mod, cleanup = _load_evse_project_modules()
-    prev_conftest = sys.modules.get("conftest")
-    sys.modules["conftest"] = conftest_mod
     try:
-        spec = importlib.util.spec_from_file_location("evse_test_02_eeprom_test", EVSE_PROJECT_DIR / "test_02_eeprom.py")
-        test_02_mod = importlib.util.module_from_spec(spec)
-        assert spec.loader is not None
-        spec.loader.exec_module(test_02_mod)
+        assert (EVSE_PROJECT_DIR / "test_02_eeprom.py").exists() is False
+        assert not hasattr(conftest_mod, "PENDING_UUID_FILE")
 
-        pending_file = tmp_path / ".mes_pending_uuid.txt"
-        monkeypatch.setattr(test_02_mod, "PENDING_UUID_FILE", pending_file)
-
-        banner = (
-            "========================================================================\n"
-            "  evse-nvmem-tool      1.0.0\n"
-            "========================================================================\n"
-        )
-        target_uuid = "AEC422A4-8889-421A-92B5-FA3C6F775E22"
-        existing_sn = "TORADEX-2501-0000-BADC0FFE"
-
-        class _StatefulNvmemTransport:
-            def __init__(self, initial_serial: str) -> None:
-                self.serial = initial_serial
-                self.command_history: list[str] = []
-                self.is_connected = True
-
-            def safe_run(self, cmd: str, timeout_s: float = 30.0, check_exit_code: bool = False, **kwargs):
-                self.command_history.append(cmd)
-                if "serial get" in cmd:
-                    return CommandResult(cmd, f"{banner}{self.serial}\n", "", 0, True, 0.01)
-                if "serial set" in cmd:
-                    new_val = cmd.split("serial set", 1)[1].split("2>")[0].strip().strip("'")
-                    self.serial = new_val
-                    return CommandResult(cmd, f"{banner}Serial set to: {new_val}\n", "", 0, True, 0.01)
-                if "validate" in cmd:
-                    valid = not self.serial.startswith("UNPROVISIONED")
-                    out = f"{banner}Valid      : {'yes' if valid else 'no'}\nActive slot: {0 if valid else -1}\n"
-                    res = CommandResult(cmd, out, "", 0 if valid else 2, valid, 0.01)
-                    if check_exit_code and not res.ok:
-                        raise RuntimeError(f"validate failed: {out}")
-                    return res
-                res = CommandResult(cmd, "", "unexpected", 127, False, 0.01)
-                if check_exit_code:
-                    raise RuntimeError(f"unexpected cmd: {cmd}")
-                return res
-
-        mes_env = SimpleNamespace(
-            i2c_eeprom={
-                "carrier": I2cEepromConfig(
-                    enabled=True,
-                    bus=1,
-                    address="0x50",
-                    dut_device="/sys/bus/i2c/devices/1-0050/eeprom",
-                )
-            }
-        )
-
-        def _make_ctx():
-            mes_record = SimpleNamespace(context={})
-            fsm = SimpleNamespace(
-                context=SimpleNamespace(manifest=SimpleNamespace(evse_carrier_serial="UNKNOWN"), custom_data={})
-            )
-            sink = SimpleNamespace(context=SimpleNamespace(dut_manifest={}))
-            return mes_record, fsm, sink
-
-        def _make_request(force: bool):
-            return SimpleNamespace(
-                config=SimpleNamespace(
-                    getoption=lambda name, default=False: force if name == "--force-eeprom-overwrite" else default
-                )
-            )
-
-        # 1. Already-provisioned board without --force-eeprom-overwrite: preserve existing serial.
-        pending_file.write_text(target_uuid, encoding="utf-8")
-        t1 = _StatefulNvmemTransport(existing_sn)
-        rec1, fsm1, sink1 = _make_ctx()
-        test_02_mod.test_burn_uuid_to_carrier_eeprom(
-            request=_make_request(False),
-            mes_env=mes_env,
-            mes_record=rec1,
-            dut_transport=t1,
-            dut_state_machine=fsm1,
-            telemetry_sink=sink1,
-        )
-        assert not any("serial set" in c or "dd " in c for c in t1.command_history)
-        assert any("validate" in c for c in t1.command_history)
-        assert t1.serial == existing_sn
-        assert not pending_file.exists()
-        assert rec1.context["board_serial"] == existing_sn
-        assert fsm1.context.manifest.evse_carrier_serial == existing_sn
-        assert sink1.context.dut_manifest["evse_carrier_serial"] == existing_sn
-
-        # 2. Unprovisioned board: write pending UUID via evse-nvmem-tool serial set & validate.
-        pending_file.write_text(target_uuid, encoding="utf-8")
-        t2 = _StatefulNvmemTransport("UNPROVISIONED_15633747")
-        rec2, fsm2, sink2 = _make_ctx()
-        test_02_mod.test_burn_uuid_to_carrier_eeprom(
-            request=_make_request(False),
-            mes_env=mes_env,
-            mes_record=rec2,
-            dut_transport=t2,
-            dut_state_machine=fsm2,
-            telemetry_sink=sink2,
-        )
-        expected_set = f"evse-nvmem-tool --path /sys/bus/i2c/devices/1-0050/eeprom serial set '{target_uuid}'"
-        assert any(expected_set in c for c in t2.command_history)
-        assert any("validate" in c for c in t2.command_history)
-        assert t2.serial == target_uuid
-        assert not pending_file.exists()
-        assert rec2.context["board_serial"] == target_uuid
-
-        # 3. Provisioned board with --force-eeprom-overwrite=True: overwrite cleanly.
-        pending_file.write_text(target_uuid, encoding="utf-8")
-        t3 = _StatefulNvmemTransport(existing_sn)
-        rec3, fsm3, sink3 = _make_ctx()
-        test_02_mod.test_burn_uuid_to_carrier_eeprom(
-            request=_make_request(True),
-            mes_env=mes_env,
-            mes_record=rec3,
-            dut_transport=t3,
-            dut_state_machine=fsm3,
-            telemetry_sink=sink3,
-        )
-        assert any(expected_set in c for c in t3.command_history)
-        assert t3.serial == target_uuid
-        assert rec3.context["board_serial"] == target_uuid
+        flash_text = (EVSE_PROJECT_DIR / "test_01_flash_som.py").read_text(encoding="utf-8")
+        assert "PENDING_UUID_FILE" not in flash_text
+        assert "generated_devserial" not in flash_text
+        assert ".write_text(generated_uuid" not in flash_text
     finally:
-        if prev_conftest is None:
-            sys.modules.pop("conftest", None)
-        else:
-            sys.modules["conftest"] = prev_conftest
         cleanup()
