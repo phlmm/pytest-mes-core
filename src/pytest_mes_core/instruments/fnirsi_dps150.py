@@ -141,6 +141,8 @@ class DPS150:
         self._port = port
         self._baud = baud
         self._ser: Optional[serial.Serial] = None
+        self.default_voltage: Optional[float] = None
+        self.default_current: Optional[float] = None
 
         # Device info (populated on connect)
         self._model: Optional[str] = None

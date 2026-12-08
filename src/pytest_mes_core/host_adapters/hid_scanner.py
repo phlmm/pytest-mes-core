@@ -1,7 +1,7 @@
 import errno
 import select
 import time
-from typing import Any, List, Optional
+from typing import Any, List
 
 import structlog
 
@@ -18,6 +18,11 @@ class _DummyInputDevice:
     name: str
     path: str
     fd: int
+
+    def __init__(self, path: str = '') -> None:
+        self.name = ''
+        self.path = path
+        self.fd = -1
 
     def grab(self) -> None:
         pass
@@ -66,7 +71,7 @@ class HeadlessBarcodeScanner(BaseHostAdapter):
 
     def __init__(self, cfg: HidScannerConfig):
         self.cfg = cfg
-        self.device: Optional[InputDevice] = None
+        self.device: Any = None
 
     def __enter__(self) -> 'HeadlessBarcodeScanner':
         if not HAS_EVDEV:

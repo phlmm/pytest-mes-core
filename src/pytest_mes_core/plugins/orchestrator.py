@@ -5,7 +5,7 @@ This module integrates the core Finite State Machine (FSM) into the Pytest lifec
 It provides the master session-level state machine and an automatic wrapper fixture
 that enforces physical hardware states before a test is allowed to execute.
 """
-from typing import Any, Generator, Optional
+from typing import Any, Generator, Optional, Union
 
 import pytest
 import structlog
@@ -72,7 +72,7 @@ def dut_state_machine(request: pytest.FixtureRequest, mes_env: StationEnvironmen
         yield None
         return
     boot_profiler_cfg = mes_env.boot_profilers.get('linux_boot') if mes_env.boot_profilers else None
-    sm = EmbeddedLinuxStateMachine(psu=psu_hardware, serial=serial_client, ssh=ssh_client, cfg=mes_env.state_machine, boot_profiler_cfg=boot_profiler_cfg, verbose=request.config.getoption('verbose') >= 1)
+    sm = EmbeddedLinuxStateMachine(psu=psu_hardware, serial=serial_client, ssh=ssh_client, cfg=mes_env.state_machine, boot_profiler_cfg=boot_profiler_cfg, verbose=(request.config.getoption('verbose') or 0) >= 1)
     mux_cfg = None
     if mes_env.usb_sd_mux:
         preferred_mux = mes_env.usb_sd_mux.get('factory_media')
@@ -93,7 +93,8 @@ def dut_state_machine(request: pytest.FixtureRequest, mes_env: StationEnvironmen
             sink = getattr(request.config, '_mes_telemetry_sink', None)
             if sink:
                 from pytest_mes_core.telemetry.base import TestRecord
-                record = TestRecord(test_name='mes_fsm_boot_profiler', passed=True, outcome='passed', station_context=sink.context, duration_s=sm.boot_metrics.get('t_boot_total_to_shell_s', 0.0), metrics=sm.boot_metrics, context={})
+                boot_metrics: dict[str, Union[bool, int, float, str]] = {k: v for k, v in sm.boot_metrics.items()}
+                record = TestRecord(test_name='mes_fsm_boot_profiler', passed=True, outcome='passed', station_context=sink.context, duration_s=sm.boot_metrics.get('t_boot_total_to_shell_s', 0.0), metrics=boot_metrics, context={})
                 sink.emit_record(record)
         hold_on_fail = bool(request.config.getoption('--hold-on-fail', default=False))
         any_failed = bool(getattr(request.config, '_mes_any_failed', False))

@@ -37,6 +37,7 @@ tags.*
 .idea/
 
 # Editor / Scratch files
+_scratch/
 scratch.py
 test_*.log
 test_out*.txt

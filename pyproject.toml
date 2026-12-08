@@ -120,10 +120,16 @@ module = [
     "pyvisa.*",
     "usbsdmux.*",
     "transitions.*",
-    "graphviz.*",
     "fabric.*"
 ]
 ignore_missing_imports = true
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+extraPaths = ["src"]
+pythonVersion = "3.11"
 
 [tool.pytest.ini_options]
 log_cli = true

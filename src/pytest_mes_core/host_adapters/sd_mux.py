@@ -118,7 +118,7 @@ class HostUsbSdMuxAdapter(BaseHostAdapter):
         Returns ``None`` -- with a warning -- if the library is absent or the
         device path does not exist.
         """
-        if not _HAS_USBSDMUX_LIB:
+        if not _HAS_USBSDMUX_LIB or _usbsdmux_autoselect is None:
             logger.warning(
                 '[SD-Mux] usbsdmux Python library unavailable. '
                 'Install the usbsdmux package to enable direct driver access.'

@@ -41,7 +41,10 @@ class UuuTeziProvisioner(BaseProvisioner):
             return
         res = fn()
         if inspect.isawaitable(res):
-            asyncio.run(res)
+            async def _await_result(aw: Any) -> Any:
+                return await aw
+
+            asyncio.run(_await_result(res))
 
     def _is_device_in_recovery(self) -> bool:
         """Polls the Linux USB tree to verify the SoC BootROM is visible.

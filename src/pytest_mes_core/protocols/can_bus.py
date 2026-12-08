@@ -1,6 +1,6 @@
 import shlex
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import structlog
 
@@ -17,7 +17,7 @@ class CanTopologyValidator:
     and software bus integrity.
     """
 
-    def __init__(self, dut: DutTransport, host_adapters: Dict[str, HostCanAdapter]=None):
+    def __init__(self, dut: DutTransport, host_adapters: Optional[Dict[str, HostCanAdapter]] = None):
         self.dut = dut
         self.host_adapters = host_adapters or {}
 

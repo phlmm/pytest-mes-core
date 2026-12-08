@@ -5,8 +5,6 @@ from typing import Callable, ClassVar, Optional, Type, TypeVar
 import structlog
 from pydantic import BaseModel
 
-from .base import RpcClientBase
-
 logger = structlog.get_logger('mes_core.protocols.rpc.mcu')
 
 TMessage = TypeVar('TMessage', bound='McuRpcMessage')
@@ -76,7 +74,7 @@ class CobsFramer:
                 decoded.append(0x00)
         return bytes(decoded)
 
-class McuRpcClient(RpcClientBase):
+class McuRpcClient:
     """
     RPC Client for bare-metal MCUs.
     Sends framed binary requests (Method ID + Payload) and awaits a framed response.

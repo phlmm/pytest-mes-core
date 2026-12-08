@@ -1,5 +1,5 @@
 import time
-from typing import List
+from typing import Any, List
 
 import structlog
 
@@ -55,7 +55,7 @@ class HardwareBootstrapper:
         Raises:
             ProvisioningError: If the physical GPIO toggling fails.
         """
-        if not HAS_GPIOD:
+        if not HAS_GPIOD or gpiod is None:
             logger.warning('[Bootstrap] gpiod missing. Hardware boot state bypassed! (OK if testing on Windows/Mac)')
             return
         from gpiod.line import Direction, Value  # local import next to usage
@@ -64,7 +64,7 @@ class HardwareBootstrapper:
             chip_path = f'/dev/gpiochip{self.cfg.gpiochip}'
             pins = list(self.cfg.boot_pins) + [self.cfg.reset_pin]
             logger.debug('requesting_gpio_lines_on_chip_path_for_pins', chip_path=chip_path, pins=pins)
-            config = {pin: gpiod.LineSettings(direction=Direction.OUTPUT) for pin in pins}
+            config: dict[Any, Any] = {pin: gpiod.LineSettings(direction=Direction.OUTPUT) for pin in pins}
             with gpiod.request_lines(chip_path, consumer='mes_bootstrap', config=config) as request:
                 logger.debug('asserting_boot_pins_to_states_target_states', target_states=target_states)
                 for pin, state in zip(self.cfg.boot_pins, target_states):

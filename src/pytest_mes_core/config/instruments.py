@@ -128,7 +128,6 @@ class TeziProvisioningConfig(BaseHardwareConfig):
     payload_uri: str
     payload_sha256: Optional[str] = Field(default=None)
 
-    @model_validator(mode='after')
     def validate_crypto_requirements(self) -> 'TeziProvisioningConfig':
         is_remote = self.payload_uri.startswith(("https://", "http://"))
         if is_remote and not self.payload_sha256:
@@ -136,6 +135,10 @@ class TeziProvisioningConfig(BaseHardwareConfig):
         if self.payload_sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", self.payload_sha256):
             raise ValueError("Provided payload_sha256 is not a valid 64-character SHA256 hash.")
         return self
+
+    @model_validator(mode='after')
+    def _run_crypto_validator(self) -> 'TeziProvisioningConfig':
+        return self.validate_crypto_requirements()
 
 class MicrochipIcpConfig(BaseHardwareConfig):
     ipecmd_path: str = Field(default="/opt/microchip/mplabx/v6.15/mplab_platform/mplab_ipe/ipecmd.jar")

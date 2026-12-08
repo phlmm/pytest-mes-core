@@ -12,7 +12,7 @@ import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, MutableMapping, Optional
 
 import pytest
 import structlog
@@ -46,7 +46,7 @@ def _arm_estop_watchdog(bom: StationEnvironment, config: pytest.Config) -> None:
     try:
         watchdog = EStopWatchdog(bom.e_stop)
         watchdog.__enter__()
-        config._mes_watchdog = watchdog
+        setattr(config, '_mes_watchdog', watchdog)
     except Exception as e:
         logger.critical('fatal_e_stop_watchdog_failed_to_arm_e', e=e)
         if watchdog is not None:
@@ -121,7 +121,7 @@ def mes_env(request: pytest.FixtureRequest) -> StationEnvironment:
     bom = getattr(request.config, '_mes_bom', None)
     if bom is not None:
         return bom
-    toml_path = Path(request.config.getoption('--env-config'))
+    toml_path = Path(str(request.config.getoption('--env-config')))
     return load_toml_config(toml_path, StationEnvironment)
 
 @pytest.fixture(scope='session')
@@ -215,7 +215,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # Keys that pytest's log_cli_format already provides -- strip from inline output.
     _BOILERPLATE = frozenset({"level", "logger", "timestamp"})
 
-    def _mes_log_renderer(logger_name: Any, method: Any, event_dict: dict[str, Any]) -> str:
+    def _mes_log_renderer(logger_name: Any, method: Any, event_dict: MutableMapping[str, Any]) -> str:
         """Terminal structlog processor -> clean stdlib-compatible string.
 
         Output format:  <event>  [key=val ...]
@@ -244,9 +244,9 @@ def pytest_configure(config: pytest.Config) -> None:
     logging.getLogger().setLevel(_level)
     if config.getoption('--generate-mes-config', default=False):
         from pytest_mes_core.templates import generate_sample_config
-        generate_sample_config(Path(config.getoption('--env-config')))
+        generate_sample_config(Path(str(config.getoption('--env-config'))))
         pytest.exit('Generated sample MES configuration.', returncode=0)
-    toml_path = Path(config.getoption('--env-config'))
+    toml_path = Path(str(config.getoption('--env-config')))
     if toml_path.exists():
         try:
             bom = load_toml_config(toml_path, StationEnvironment)
@@ -255,27 +255,27 @@ def pytest_configure(config: pytest.Config) -> None:
                 apply_image_profile(bom, image_mode=image_mode, cli_os_password=config.getoption('--os-password', default=None))
             except ValueError as e:
                 pytest.exit(f'[CONFIG FATAL] {e}', returncode=2)
-            config._mes_image_mode = image_mode
-            config._mes_bom = bom
+            setattr(config, '_mes_image_mode', image_mode)
+            setattr(config, '_mes_bom', bom)
             _arm_estop_watchdog(bom, config)
             session_id = str(uuid.uuid4())
             ctx = StationContext(
                 facility=bom.station_meta.facility,
                 environment=bom.station_meta.environment,
                 jig_id=bom.station_meta.jig_id,
-                operator_id=config.getoption('--operator-id', default='UNKNOWN'),
-                dut_serial=config.getoption('--board-serial', default='UNKNOWN'),
-                work_order=config.getoption('--work-order', default='UNKNOWN'),
+                operator_id=str(config.getoption('--operator-id', default='UNKNOWN') or 'UNKNOWN'),
+                dut_serial=str(config.getoption('--board-serial', default='UNKNOWN') or 'UNKNOWN'),
+                work_order=str(config.getoption('--work-order', default='UNKNOWN') or 'UNKNOWN'),
             )
             if bom.image_profiles:
                 ctx.dut_manifest['image_mode'] = image_mode.upper()
             setattr(ctx, 'run_id', session_id)
             if bom.telemetry.exporter_type == 'jsonl':
                 target_dir = Path(bom.telemetry.log_directory) if bom.telemetry.log_directory else Path('artifacts/evse_telemetry')
-                config._mes_telemetry_target_dir = target_dir
+                setattr(config, '_mes_telemetry_target_dir', target_dir)
                 log_dir = Path('/tmp/mes_telemetry_spool') / session_id
-                config._mes_telemetry_spool_dir = log_dir
-                active_exporters = [JsonlTelemetryExporter(log_dir)]
+                setattr(config, '_mes_telemetry_spool_dir', log_dir)
+                active_exporters: list[TelemetryExporter] = [JsonlTelemetryExporter(log_dir)]
                 if bom.station_meta.environment in ['lab', 'developer']:
                     active_exporters.append(DeveloperMarkdownExporter(log_dir))
                 else:
@@ -283,14 +283,14 @@ def pytest_configure(config: pytest.Config) -> None:
                 telemetry_sink = CompositeTelemetryExporter(active_exporters)
                 try:
                     telemetry_sink.start_session(ctx)
-                    config._mes_telemetry_sink = telemetry_sink
+                    setattr(config, '_mes_telemetry_sink', telemetry_sink)
                 except Exception as e:
                     logger.critical('fatal_telemetry_sub_system_failed_to_initialize_e', e=e)
                     pytest.exit(f'MES Framework aborted. Cannot guarantee telemetry storage: {e}', returncode=1)
                 date_str = datetime.now().strftime('%Y-%m-%d')
                 html_dir = log_dir / 'html_reports' / date_str
                 html_dir.mkdir(parents=True, exist_ok=True)
-                config._mes_html_dir = html_dir
+                setattr(config, '_mes_html_dir', html_dir)
             if hasattr(config, '_metadata'):
                 metadata: dict[str, Any] = getattr(config, '_metadata')
                 for key in ['Python', 'Platform', 'Packages', 'Plugins']:
@@ -384,7 +384,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         exitstatus: The exit status code.
     """
     config = session.config
-    config._mes_exitstatus = int(exitstatus)
+    setattr(config, '_mes_exitstatus', int(exitstatus))
     telemetry_sink = getattr(config, '_mes_telemetry_sink', None)
     if not telemetry_sink or not telemetry_sink.context:
         return

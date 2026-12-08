@@ -32,8 +32,12 @@ src/pytest_mes_core/
 `pyproject.toml` configures `addopts = "-p no:mes_core -v --tb=short"` so internal unit tests run without requiring `--operator-id` or physical hardware. Always invoke tests and lint through the project virtual environment:
 
 ```bash
+.venv/bin/python3 -m pytest tests/unit -n auto -q
 .venv/bin/python3 -m pytest -q
 .venv/bin/ruff check src/ tests/
+.venv/bin/mypy src/
+cd gui/frontend && npm run dev    # Vite dev server on :5173
+cd gui/frontend && npm run lint   # Frontend ESLint check
 ```
 
 Plugin hooks, fixtures, and CLI options in `src/pytest_mes_core/plugins/` are tested via `pytester` subprocess runs (see `tests/integration/test_plugin.py`).
@@ -108,6 +112,10 @@ Available CLI options (`src/pytest_mes_core/plugins/core_config.py`):
 - **Context Validators and Failover Promotion**: Register OS checks with `dut_state_machine.register_context_validator(fn)`. Raising `StateMachineError` aborts `boot_to_os()`. After `boot_to_os()` connects primary SSH, `orchestrator.py` calls `_promote_failover_if_primary_ready(config)` to clear `FailoverTransport.is_failed_over` before test bodies run.
 - **Embedded Target Portability**: Minimal Yocto or BusyBox images often omit `findmnt`, `dmsetup`, and `python3`. Inspect `/proc/mounts` instead of running `findmnt`, check `/sys/block/dm-*/dm/uuid` and `/sys/block/dm-*/dm/name` before `dmsetup`, and write target files atomically with chunked `printf`, `base64 -d`, `mv`, and `sync`.
 - **Project Specifics**: See `projects/evse-board-pytest/AGENTS.md` for EVSE carrier board SoM profiles, `libevse_nvmem` (`evse-nvmem-tool`), and calibration rules.
+- **Typing and Structured Logging**: Enforce `mypy --strict` across `src/`; model transports with structural `Protocol` classes (`DutTransport`) rather than base-class inheritance, and emit logs through `structlog` (`mes_core.*` logger names).
+- **UART Event Stream Fallthrough**: `UartEventStream` yields an `IdleTick` event after ~1 s of RX silence. Consumer loops matching events with `isinstance` chains must let unknown event types fall through without error.
+- **Authoritative Telemetry Outcomes**: Use `TestRecord.outcome` (`passed`, `failed`, `skipped`, `unknown`) as the authoritative result in telemetry sinks. `record.passed` is `False` on skipped tests, so never derive failure counts from `not record.passed`.
+- **Optional Hardware Extras**: Keep imports of platform- or jig-specific drivers (`evdev`, `gpiod`, `pyocd`, `usbsdmux`) lazy or guarded so core modules import cleanly on any host OS.
 
 ### Markers and Examples
 

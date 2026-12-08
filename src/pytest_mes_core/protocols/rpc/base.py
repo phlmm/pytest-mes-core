@@ -2,15 +2,16 @@ from typing import Optional, Protocol, Type, TypeVar
 
 from pydantic import BaseModel
 
+TRequest = TypeVar('TRequest', bound=BaseModel, contravariant=True)
 TResponse = TypeVar('TResponse', bound=BaseModel)
 
-class RpcClientBase(Protocol):
+class RpcClientBase(Protocol[TRequest]):
     """
     Common base contract for all Remote Procedure Call clients in pytest-mes-core.
     Regardless of the target (MCU vs ELinux) or transport (UART vs TCP), the
     developer API remains strictly-typed using Pydantic models.
     """
-    def invoke(self, request: BaseModel, response_type: Type[TResponse]) -> Optional[TResponse]:
+    def invoke(self, request: TRequest, response_type: Type[TResponse]) -> Optional[TResponse]:
         """
         Executes a remote procedure call.
 

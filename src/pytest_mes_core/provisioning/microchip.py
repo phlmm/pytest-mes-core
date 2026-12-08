@@ -198,3 +198,4 @@ class MicrochipIpeProvisioner(BaseProvisioner):
                     time.sleep(2.0)
                 else:
                     raise
+        raise ProvisioningError('IPECMD flash retries exhausted.')

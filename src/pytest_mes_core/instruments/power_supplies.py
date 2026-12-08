@@ -32,7 +32,9 @@ class ScpiPowerSupply:
     def __init__(self, cfg: PsuVendorConfig, visa_backend: str=''):
         self.cfg = cfg
         self.rm = pyvisa.ResourceManager(visa_backend)
-        self.instrument: Optional[pyvisa.Resource] = None
+        self.instrument: Any = None
+        self.default_voltage: Optional[float] = None
+        self.default_current: Optional[float] = None
         self._lock = threading.RLock()
         self._channel = 1
         if isinstance(self.cfg, RigolPsuConfig):

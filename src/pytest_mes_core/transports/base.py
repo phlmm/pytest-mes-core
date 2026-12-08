@@ -78,13 +78,13 @@ class DutTransport(Protocol):
         ...
 
 
+class StreamTransport(DutTransport, Protocol):
+    """
+    Extended transport protocol for byte-stream / UART pub-sub links
+    (EphemeralSerialClient, FailoverTransport, MockTransport).
+    """
 
-
-    # ==========================================
-    # PUB/SUB MULTIPLEXER INTERFACE
-    # ==========================================
-
-    def subscribe(self, maxsize: int = 0) -> _queue.Queue:
+    def subscribe(self, maxsize: int = 0) -> _queue.Queue[bytes]:
         """Subscribe to the UART pub/sub multiplexer.
 
         Returns an independent Queue that receives a copy of every RX byte-chunk
@@ -98,7 +98,7 @@ class DutTransport(Protocol):
         """
         ...
 
-    def unsubscribe(self, q: _queue.Queue) -> None:
+    def unsubscribe(self, q: _queue.Queue[bytes]) -> None:
         """Remove a previously registered subscriber queue.
 
         Must be called in a ``finally`` block to guarantee zero-leakage.
@@ -120,16 +120,13 @@ class DutTransport(Protocol):
         """Transmit raw bytes without framing or newline injection."""
         ...
 
-
     def raw_read_chunk(self) -> bytes:
         """Reads a chunk of raw bytes."""
         ...
 
-
-    def raw_read(self, size: int) -> bytes:
-        """Reads exactly 'size' raw bytes."""
+    def raw_read(self, size: int, timeout_s: float = 5.0) -> bytes:
+        """Reads up to 'size' raw bytes before timeout_s expires."""
         ...
-
 
     def flush_buffers(self) -> None:
         """Flush hardware RX/TX buffers and drain all subscriber queues.
@@ -138,7 +135,6 @@ class DutTransport(Protocol):
         does not process stale data from a previous boot cycle.
         """
         ...
-
 
     def expect(self, pattern: str, timeout_s: float = 5.0, blast_char: str = '', active_redraw: bool = True) -> str:
         """Wait for ``pattern`` to appear as a plain substring on the stream.

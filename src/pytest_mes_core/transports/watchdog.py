@@ -1,5 +1,5 @@
 import threading
-from typing import Any, Callable, List
+from typing import Any, Callable, List, Optional
 
 import structlog
 
@@ -24,8 +24,8 @@ class UartKernelWatchdog:
         self._panic_msg = ''
         self._rolling_window = b''
         self._lock = threading.Lock()
-        self._thread = None
-        self._stop_event = None
+        self._thread: Optional[threading.Thread] = None
+        self._stop_event: Optional[threading.Event] = None
         self._panic_callbacks: List[Callable[[], None]] = []
         self._muted = False  # suppresses panic detection during known-noisy windows
         self._t0: float = 0.0  # monitor loop start time (monotonic), for elapsed_s
@@ -87,15 +87,18 @@ class UartKernelWatchdog:
     def _monitor_loop(self) -> None:
         import queue
         import time
+        stop_ev = self._stop_event
+        if stop_ev is None:
+            return
         self._t0 = time.monotonic()
-        while not self._stop_event.is_set():
+        while not stop_ev.is_set():
             if not self.serial_client.is_connected:
                 time.sleep(0.5)
                 continue
 
             q = self.serial_client.subscribe(maxsize=0)
             try:
-                while not self._stop_event.is_set() and self.serial_client.is_connected:
+                while not stop_ev.is_set() and self.serial_client.is_connected:
                     try:
                         chunk = q.get(True, 0.1)
                         # Use the shared ANSI_ESCAPE_B constant -- do NOT reach into

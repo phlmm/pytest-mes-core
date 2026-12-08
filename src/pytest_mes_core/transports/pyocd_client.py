@@ -41,6 +41,8 @@ class PyOcdTransport(McuTransport):
                 raise RuntimeError(f"No debug probe found for target {self.target}")
             self._session.open()
             self._board = self._session.board
+            if self._board is None:
+                raise RuntimeError("PyOCD session did not expose a target board")
             self._core = self._board.target
             logger.info("Successfully connected to MCU core", core_type=self._core.core_type)
         except ImportError:

@@ -31,6 +31,7 @@ class MmioValidator:
         context_data: Dict[str, Any] = {'address': cfg.address_hex, 'mask': cfg.bit_mask_hex}
         cmd = f'devmem {cfg.address_hex} {cfg.data_width}'
         logger.debug('executing_kernel_bypass_cmd', cmd=cmd)
+        res = None
         try:
             res = dut.safe_run(cmd, timeout_s=3.0)
             if not res.ok:
@@ -59,7 +60,7 @@ class MmioValidator:
             logger.info('register_evaluation_passed_hex_result', hex_result=hex_result)
             return ValidatorResult(passed=True, metrics={'t_mmio_read_s': res.duration_s}, context=context_data)
         except ValueError as e:
-            logger.error('invalid_devmem_output_val', val=res.stdout.strip())
+            logger.error('invalid_devmem_output_val', val=res.stdout.strip() if res is not None else '')
             return ValidatorResult(passed=False, error_msg=f'Failed to parse devmem output: {e}', context=context_data)
         except TransportTimeoutError:
             logger.critical('=' * 60)
@@ -100,6 +101,7 @@ class MmioValidator:
         logger.warning('=' * 60)
         cmd = f'devmem {cfg.address_hex} {cfg.data_width} {write_val_hex}'
         logger.debug('executing_kernel_bypass_cmd', cmd=cmd)
+        res = None
         try:
             res = dut.safe_run(cmd, timeout_s=3.0)
             if not res.ok:

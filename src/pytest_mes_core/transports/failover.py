@@ -25,10 +25,9 @@ class FailoverTransport(DutTransport):
         self._recovery_thread = None
         self._stop_recovery = threading.Event()
         self._connect_lock = threading.Lock()  # prevents double thread spawn on concurrent connect()
-        if hasattr(self.fallback, 'watchdog') and getattr(self.fallback, 'watchdog', None):
-            watchdog = self.fallback.watchdog
-            if hasattr(watchdog, 'register_panic_callback'):
-                watchdog.register_panic_callback(self._on_panic)
+        watchdog = getattr(self.fallback, 'watchdog', None)
+        if watchdog is not None and hasattr(watchdog, 'register_panic_callback'):
+            watchdog.register_panic_callback(self._on_panic)
 
     def _probe_primary_recovery(self) -> None:
         """Background thread that periodically checks if the primary transport has recovered.
@@ -189,36 +188,31 @@ class FailoverTransport(DutTransport):
     # These methods provide immortal access to the Fallback Transport (UART)
     # regardless of the Primary Transport's (SSH) current state.
 
+    def _call_fallback(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        fn = getattr(self.fallback, method, None)
+        if callable(fn):
+            return fn(*args, **kwargs)
+        raise NotImplementedError(f"Fallback transport does not support {method}().")
+
     def subscribe(self, maxsize: int = 0) -> Any:
         """Pass-through to Fallback Transport's Pub/Sub subscribe."""
-        if hasattr(self.fallback, 'subscribe'):
-            return self.fallback.subscribe(maxsize)
-        raise NotImplementedError("Fallback transport does not support subscribe().")
+        return self._call_fallback('subscribe', maxsize)
 
     def unsubscribe(self, q: Any) -> None:
         """Pass-through to Fallback Transport's Pub/Sub unsubscribe."""
-        if hasattr(self.fallback, 'unsubscribe'):
-            return self.fallback.unsubscribe(q)
-        raise NotImplementedError("Fallback transport does not support unsubscribe().")
+        self._call_fallback('unsubscribe', q)
 
     def expect(self, pattern: str, timeout_s: float = 5.0, blast_char: str = '', active_redraw: bool = True) -> str:
         """Pass-through to Fallback Transport's expect()."""
-        if hasattr(self.fallback, 'expect'):
-            return self.fallback.expect(pattern, timeout_s=timeout_s, blast_char=blast_char, active_redraw=active_redraw)
-        raise NotImplementedError("Fallback transport does not support expect().")
-
+        return self._call_fallback('expect', pattern, timeout_s=timeout_s, blast_char=blast_char, active_redraw=active_redraw)
 
     def write_line(self, line: str, sensitive: bool = False) -> None:
         """Pass-through to Fallback Transport's write_line()."""
-        if hasattr(self.fallback, 'write_line'):
-            return self.fallback.write_line(line, sensitive=sensitive)
-        raise NotImplementedError("Fallback transport does not support write_line().")
+        self._call_fallback('write_line', line, sensitive=sensitive)
 
     def raw_write(self, data: bytes) -> None:
         """Pass-through to Fallback Transport's raw_write()."""
-        if hasattr(self.fallback, 'raw_write'):
-            return self.fallback.raw_write(data)
-        raise NotImplementedError("Fallback transport does not support raw_write().")
+        self._call_fallback('raw_write', data)
 
     def raw_read_chunk(self) -> bytes:
         """Pass-through to Fallback Transport's raw_read_chunk().
@@ -235,27 +229,17 @@ class FailoverTransport(DutTransport):
             DeprecationWarning,
             stacklevel=2,
         )
-        if hasattr(self.fallback, 'raw_read_chunk'):
-            return self.fallback.raw_read_chunk()
-        raise NotImplementedError("Fallback transport does not support raw_read_chunk().")
+        return self._call_fallback('raw_read_chunk')
 
-    def raw_read(self, size: int) -> bytes:
+    def raw_read(self, size: int, timeout_s: float = 5.0) -> bytes:
         """Pass-through to Fallback Transport's raw_read()."""
-        if hasattr(self.fallback, 'raw_read'):
-            return self.fallback.raw_read(size)
-        raise NotImplementedError("Fallback transport does not support raw_read().")
+        if timeout_s != 5.0:
+            return self._call_fallback('raw_read', size, timeout_s=timeout_s)
+        return self._call_fallback('raw_read', size)
 
     def flush_buffers(self) -> None:
         """Pass-through to Fallback Transport's flush_buffers()."""
-        if hasattr(self.fallback, 'flush_buffers'):
-            return self.fallback.flush_buffers()
-        raise NotImplementedError("Fallback transport does not support flush_buffers().")
-
-
-
-
-
-
+        self._call_fallback('flush_buffers')
 
     def read_clean_stream(self) -> Any:
         """Pass-through to Fallback Transport's read_clean_stream().
@@ -273,6 +257,4 @@ class FailoverTransport(DutTransport):
             DeprecationWarning,
             stacklevel=2,
         )
-        if hasattr(self.fallback, 'read_clean_stream'):
-            return self.fallback.read_clean_stream()
-        raise NotImplementedError("Fallback transport does not support read_clean_stream().")
+        return self._call_fallback('read_clean_stream')

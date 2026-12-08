@@ -52,7 +52,7 @@ from __future__ import annotations
 
 import enum
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import structlog
 from transitions import MachineError
@@ -79,6 +79,8 @@ class McuAppStateMachine:
     initial_state:
         Starting state. Defaults to ``OFFLINE``.
     """
+    state: Any
+    trigger: Callable[..., Any]
 
     def __init__(self, initial_state: str = McuAppState.OFFLINE.value) -> None:
         self.logger = logger.bind(fsm="app")

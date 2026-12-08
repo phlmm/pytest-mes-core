@@ -173,11 +173,11 @@ def dut_transport(request: pytest.FixtureRequest, mes_env: StationEnvironment, s
         from pytest_mes_core.transports.mock import MockTransport
         transport: Any = MockTransport()
         transport.connect()
-        request.config._mes_dut_transport = transport
+        setattr(request.config, '_mes_dut_transport', transport)
         try:
             yield transport
         finally:
-            request.config._mes_dut_transport = None
+            setattr(request.config, '_mes_dut_transport', None)
             transport.disconnect()
         return
     if ssh_client and serial_client:
@@ -203,11 +203,11 @@ def dut_transport(request: pytest.FixtureRequest, mes_env: StationEnvironment, s
         if isinstance(transport, FailoverTransport):
             transport.is_failed_over = not bool(ssh_client and ssh_client.is_connected)
             transport._start_recovery_thread()
-    request.config._mes_dut_transport = transport
+    setattr(request.config, '_mes_dut_transport', transport)
     try:
         yield transport
     finally:
-        request.config._mes_dut_transport = None
+        setattr(request.config, '_mes_dut_transport', None)
         transport.disconnect()
 
 def _is_port_open(ip: str, port: int) -> bool:

@@ -2,13 +2,20 @@ import asyncio
 import os
 import signal
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 
 class MesTestController:
     """Agnostic controller managing the pytest subprocess and telemetry queues."""
 
-    _instance = None
+    _instance: Optional['MesTestController'] = None
+    process: Optional[asyncio.subprocess.Process]
+    is_running: bool
+    log_subscribers: list[asyncio.Queue[str]]
+    _stdout_task: Optional[asyncio.Task[Any]]
+    _wait_task: Optional[asyncio.Task[Any]]
+    _lock: Optional[asyncio.Lock]
+    _lock_loop: Optional[asyncio.AbstractEventLoop]
 
     def __new__(cls):
         if cls._instance is None:

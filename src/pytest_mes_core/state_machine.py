@@ -9,7 +9,7 @@ import socket
 import time
 from abc import ABC, abstractmethod
 from enum import Enum, auto
-from typing import Any, Callable, Dict, Generator, List, Optional, Pattern
+from typing import Any, Callable, Dict, Generator, List, Optional, Pattern, Protocol
 
 import structlog
 from pydantic import BaseModel, Field
@@ -276,7 +276,7 @@ class TrapRebootStrategy(BootStrategy):
         fsm._restore_uboot_trap()
         fsm.event_boot_from_bootloader_to_os()
 
-class RecoveryStrategy(ABC):
+class RecoveryStrategy(Protocol):
     """
     Encapsulates how to force the hardware into a low-level USB/Serial recovery mode
     (e.g., NXP Serial Downloader, STM32 DFU, TI UART boot).
@@ -290,11 +290,9 @@ class RecoveryStrategy(ABC):
     during trigger).  For manual-jumper stations it shows an operator prompt.
     """
 
-    @abstractmethod
     def trigger_recovery(self, fsm: 'EmbeddedLinuxStateMachine') -> None:
         ...
 
-    @abstractmethod
     def release_recovery(self, fsm: 'EmbeddedLinuxStateMachine') -> None:
         ...
 
@@ -380,6 +378,13 @@ class BaseDutStateMachine(ABC):
     PANIC_WATCHDOG: Pattern[bytes] = PANIC_PATTERN_B
     ANSI_ESCAPE_B: Pattern[bytes] = ANSI_ESCAPE_B
     state: Any
+    trigger: Callable[..., Any]
+    power_off: Callable[..., Any]
+    energize: Callable[..., Any]
+    boot_to_bootloader: Callable[..., Any]
+    boot_to_os: Callable[..., Any]
+    boot_to_recovery: Callable[..., Any]
+    mark_dirty: Callable[..., Any]
 
     def __init__(self, psu: Optional[ScpiPowerSupply], serial: EphemeralSerialClient, ssh: Optional[EphemeralSSHClient], cfg: StateMachineConfig, boot_profiler_cfg: Optional[BootProfilerConfig]=None, gpio: Optional[Any]=None, verbose: bool=False):
         """Initializes the core Hardware State Machine context.
@@ -450,7 +455,8 @@ class BaseDutStateMachine(ABC):
             self.context_validators.append(validator_func)
 
     def _record_timestamp(self, event: EventData) -> None:
-        ev = StateChanged(fsm_name=self.__class__.__name__, old_state=_state_name(event.transition.source), new_state=_state_name(self.state), trigger=event.event.name, timestamp=time.time())
+        old_src = _state_name(event.transition.source) if event.transition is not None else _state_name(self.state)
+        ev = StateChanged(fsm_name=self.__class__.__name__, old_state=old_src, new_state=_state_name(self.state), trigger=event.event.name, timestamp=time.time())
         bus.emit_state_event(event=ev)
 
     @abstractmethod
@@ -690,12 +696,14 @@ class EmbeddedLinuxStateMachine(BaseDutStateMachine):
         """
         logger.info('applying_raw_power', medium=self.context.active_boot_medium)
         if self.psu:
-            if hasattr(self.psu, 'default_voltage') and hasattr(self.psu, 'set_voltage'):
-                self.psu.set_voltage(self.psu.default_voltage)
+            default_v = getattr(self.psu, 'default_voltage', None)
+            if default_v is not None and hasattr(self.psu, 'set_voltage'):
+                self.psu.set_voltage(default_v)
             elif hasattr(self.psu, 'set_voltage'):
                 self.psu.set_voltage(getattr(self.cfg, 'target_voltage', 5.0))
-            if hasattr(self.psu, 'default_current') and hasattr(self.psu, 'set_current'):
-                self.psu.set_current(self.psu.default_current)
+            default_i = getattr(self.psu, 'default_current', None)
+            if default_i is not None and hasattr(self.psu, 'set_current'):
+                self.psu.set_current(default_i)
             self.psu.enable_output()
             if hasattr(self.psu, 'measure_current'):
                 t_end = time.perf_counter() + 1.0

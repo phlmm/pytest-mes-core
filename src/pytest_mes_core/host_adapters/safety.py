@@ -40,7 +40,7 @@ class EStopWatchdog(BaseHostAdapter):
         Raises:
             HostAdapterError: If the GPIO chip or line cannot be claimed.
         """
-        if not HAS_GPIOD:
+        if not HAS_GPIOD or gpiod is None:
             logger.warning('[Safety] gpiod not available. E-Stop bypassed. DANGEROUS IF PHYSICAL HIGH VOLTAGE IS PRESENT!')
             return self
         logger.debug('initializing_gpio_lock_on_host_chip_gpiochip_line_line', gpiochip=self.cfg.gpiochip, line=self.cfg.line)

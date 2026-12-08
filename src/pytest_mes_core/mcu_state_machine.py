@@ -1,6 +1,6 @@
 import enum
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import structlog
 from transitions import Machine
@@ -33,6 +33,8 @@ class BareMetalStateMachine:
     - Async variants offload blocking SWD calls to a thread via anyio so the event
       loop is never blocked during parallel jig operations.
     """
+    state: Any
+    trigger: Callable[..., Any]
 
     def __init__(
         self,

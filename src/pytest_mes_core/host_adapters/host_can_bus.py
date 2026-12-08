@@ -1,5 +1,5 @@
 import time
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 
@@ -20,9 +20,9 @@ class HostCanAdapter(BaseHostAdapter):
 
     def __init__(self, cfg: HostCanConfig):
         self.cfg = cfg
-        self.bus: Optional['can.BusABC'] = None
-        self.listener: Optional['can.BufferedReader'] = None
-        self.notifier: Optional['can.Notifier'] = None
+        self.bus: Any = None
+        self.listener: Any = None
+        self.notifier: Any = None
 
     def __enter__(self) -> 'HostCanAdapter':
         self.connect()
@@ -110,6 +110,7 @@ class HostCanAdapter(BaseHostAdapter):
         """
         if not self.bus:
             raise HostAdapterError('Host CAN not connected.')
+        assert can is not None
         msg = can.Message(arbitration_id=can_id, data=payload, is_extended_id=(can_id > 0x7FF))
         self.bus.send(msg)
 

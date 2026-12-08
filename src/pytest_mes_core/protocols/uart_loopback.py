@@ -1,6 +1,6 @@
 import shlex
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import structlog
 
@@ -12,7 +12,7 @@ logger = structlog.get_logger('mes_core.protocols.uart')
 class UartTopologyValidator:
     """Validates UART topologies (RS232/RS485) across multiple physical interfaces."""
 
-    def __init__(self, dut: DutTransport, host_adapters: Dict[str, HostPeripheralSerialAdapter]=None):
+    def __init__(self, dut: DutTransport, host_adapters: Optional[Dict[str, HostPeripheralSerialAdapter]] = None):
         self.dut = dut
         self.host_adapters = host_adapters or {}
 

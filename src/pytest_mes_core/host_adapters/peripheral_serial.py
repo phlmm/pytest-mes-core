@@ -1,5 +1,5 @@
 import time
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 
@@ -32,7 +32,7 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
 
     def __init__(self, cfg: HostSerialConfig):
         self.cfg = cfg
-        self.ser: Optional['serial.Serial'] = None
+        self.ser: Any = None
 
     def __enter__(self) -> 'HostPeripheralSerialAdapter':
         self.connect()
@@ -53,7 +53,7 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
             HostHardwareDisconnectError: If the port does not physically exist.
             HostAdapterError: If pyserial is missing or another hardware failure occurs.
         """
-        if not HAS_SERIAL:
+        if not HAS_SERIAL or serial is None:
             raise HostAdapterError('pyserial library is not installed on the Host PC environment.')
         if self.ser and self.ser.is_open:
             return
@@ -154,6 +154,7 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
             return False
         t_end = time.perf_counter() + timeout_s
         buf = bytearray()
+        serial_exc = serial.SerialException if serial is not None else OSError
         try:
             while time.perf_counter() < t_end:
                 if self.ser.in_waiting > 0:
@@ -161,7 +162,7 @@ class HostPeripheralSerialAdapter(BaseHostAdapter):
                     if payload in buf:
                         return True
                 time.sleep(0.01)
-        except (serial.SerialException, OSError) as e:
+        except (serial_exc, OSError) as e:
             raise HostHardwareDisconnectError(f'RS485 port disconnected during read: {e}') from e
         return False
 

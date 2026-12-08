@@ -44,7 +44,8 @@ class EphemeralSSHClient:
             logger.warning('[SSH] No identity_file defined in TOML! Paramiko will attempt a blank login.')
         conn = Connection(host=cfg.ip_address, user=cfg.user, port=cfg.port, connect_kwargs=connect_kwargs)
         import paramiko
-        conn.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        if conn.client is not None:
+            conn.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         return conn
 
     @property
@@ -75,8 +76,9 @@ class EphemeralSSHClient:
         logger.debug('polling_ip_address_port_for_openssh_daemon', ip_address=self.ip_address, port=self.cfg.port)
         try:
             # Clear cached host keys so reflashing or swapping DUTs on the same IP does not trigger BadHostKeyException.
-            if getattr(self.conn, 'client', None) is not None:
-                self.conn.client.get_host_keys().clear()
+            client = getattr(self.conn, 'client', None)
+            if client is not None:
+                client.get_host_keys().clear()
             self.conn.open()
             logger.info('successfully_authenticated_with_ip_address_as_user', ip_address=self.ip_address, user=self.cfg.user)
         except Exception as e:

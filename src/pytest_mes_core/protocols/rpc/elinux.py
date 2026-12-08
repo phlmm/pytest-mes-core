@@ -10,7 +10,7 @@ logger = structlog.get_logger('mes_core.protocols.rpc.elinux')
 
 TMessage = TypeVar('TMessage', bound=BaseModel)
 
-class ELinuxJsonRpcClient(RpcClientBase):
+class ELinuxJsonRpcClient(RpcClientBase[BaseModel]):
     """
     RPC Client for Embedded Linux targets.
     Communicates via newline-delimited JSON payloads over TCP/Unix sockets.

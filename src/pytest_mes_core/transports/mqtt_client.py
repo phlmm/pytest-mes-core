@@ -6,6 +6,7 @@ from typing import Any
 
 import paho.mqtt.client as mqtt
 import structlog
+from paho.mqtt.enums import CallbackAPIVersion
 
 from pytest_mes_core.config.protocols import HostMqttConfig
 from pytest_mes_core.transports.base import CommandResult, TransportConnectionError, TransportTimeoutError
@@ -20,7 +21,7 @@ class MqttClient:
     """
     def __init__(self, cfg: HostMqttConfig):
         self.cfg = cfg
-        self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=self.cfg.client_id)
+        self._client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id=self.cfg.client_id)
         if self.cfg.username:
             password = self.cfg.password.get_secret_value() if self.cfg.password else None
             self._client.username_pw_set(self.cfg.username, password)

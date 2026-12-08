@@ -150,7 +150,7 @@ def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, tele
         if rep_setup and rep_setup.failed:
             record.passed = False
             record.outcome = 'failed'
-            request.config._mes_any_failed = True
+            setattr(request.config, '_mes_any_failed', True)
             short_err = str(rep_setup.longrepr).splitlines()[-1] if rep_setup.longrepr else 'Unknown Setup Error'
             record.error_message = f'SETUP FAILURE: {short_err}'
         elif rep_setup and getattr(rep_setup, 'skipped', False):
@@ -165,7 +165,7 @@ def mes_record(request: pytest.FixtureRequest, mes_env: StationEnvironment, tele
             record.passed = bool(rep_call.passed)
             record.outcome = 'passed' if rep_call.passed else 'failed'
             if rep_call.failed:
-                request.config._mes_any_failed = True
+                setattr(request.config, '_mes_any_failed', True)
                 full_trace = str(rep_call.longrepr)
                 short_err = full_trace.splitlines()[-1] if full_trace else 'Unknown Assertion Failure'
                 record.error_message = short_err

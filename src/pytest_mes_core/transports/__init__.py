@@ -6,7 +6,14 @@ Provides a strict, transport-agnostic contract for downstream physics protocols.
 """
 
 # 1. The Core Contracts & Exceptions
-from .base import CommandResult, DutTransport, TransportConnectionError, TransportError, TransportTimeoutError
+from .base import (
+    CommandResult,
+    DutTransport,
+    StreamTransport,
+    TransportConnectionError,
+    TransportError,
+    TransportTimeoutError,
+)
 
 # 4. Utilities
 from .chunking import HostSideBuffer
@@ -29,6 +36,7 @@ from .ssh import EphemeralSSHClient
 __all__ = [
     # Contracts
     "DutTransport",
+    "StreamTransport",
     "CommandResult",
 
     # Exceptions
