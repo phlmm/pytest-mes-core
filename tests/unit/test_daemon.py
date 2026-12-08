@@ -64,3 +64,13 @@ async def test_async_start_and_stop_with_default_timeout():
     assert daemon.proc.poll() is None
     daemon.stop()
     assert daemon.proc is None
+
+def test_daemon_stop_kills_grandchild_processes():
+    logger = logging.getLogger('test')
+    cmd = ['sh', '-c', 'python3 -c "import os, time; print(f\'CHILD_PID={os.getpid()} ready\', flush=True); time.sleep(30)"']
+    daemon = DaemonProcess(cmd=cmd, logger=logger, ready_phrase='ready')
+    daemon.start(timeout_s=2.0)
+    t0 = time.monotonic()
+    daemon.stop()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.5, f'daemon.stop() hung for {elapsed:.2f}s due to orphaned grandchild holding stdout'

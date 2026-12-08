@@ -291,6 +291,8 @@ class EphemeralSerialClient:
                 duration = round(time.perf_counter() - t0, 3)
                 return CommandResult(command=cmd, stdout='', stderr='', exited=0, ok=True, duration_s=duration)
             is_uboot = any((p in expected_prompt for p in ['=>', 'U-Boot', 'barebox', 'Verdin']))
+            magic_marker = ''
+            start_marker = ''
             if not is_uboot:
                 exec_token = uuid.uuid4().hex[:8]
                 magic_marker = f'__MES_EXIT_{exec_token}__'
@@ -397,11 +399,11 @@ class EphemeralSerialClient:
         except queue.Empty:
             return b''
 
-    def raw_read(self, size: int) -> bytes:
+    def raw_read(self, size: int, timeout_s: float = 5.0) -> bytes:
         q = self.subscribe(maxsize=0)
         try:
             buf = bytearray()
-            t_end = time.perf_counter() + 5.0
+            t_end = time.perf_counter() + timeout_s
             while time.perf_counter() < t_end:
                 try:
                     chunk = q.get(timeout=0.01)

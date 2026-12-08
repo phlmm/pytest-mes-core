@@ -74,8 +74,9 @@ class TestSSHConnect:
         client, mock_conn = _make_client()
         mock_conn.is_connected = False
         mock_conn.open.side_effect = Exception('Connection refused')
-        with pytest.raises(TransportConnectionError, match='Failed to connect'):
-            client.connect()
+        with patch.object(client.connect.retry, 'sleep', lambda _s: None):
+            with pytest.raises(TransportConnectionError, match='Failed to connect'):
+                client.connect()
 
     def test_disconnect_closes_conn(self):
         client, mock_conn = _connected_client()

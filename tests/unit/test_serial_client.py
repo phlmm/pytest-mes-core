@@ -486,11 +486,18 @@ class TestRawIO:
         assert result == payload
 
     def test_raw_read_returns_partial_on_timeout(self):
-        """If not enough data arrives within 5 s, raw_read returns what it has."""
+        """If fewer than size bytes arrive before timeout_s, raw_read returns what it collected."""
         client = _make_client()
-        client._default_raw_queue.put(b'partial')
-        result = client.raw_read(100)
-        assert result.startswith(b'partial') or len(result) <= 100
+        original_subscribe = client.subscribe
+
+        def _subscribe_and_feed_partial(maxsize=0):
+            q = original_subscribe(maxsize=maxsize)
+            q.put(b'partial')
+            return q
+
+        client.subscribe = _subscribe_and_feed_partial
+        result = client.raw_read(100, timeout_s=0.1)
+        assert result == b'partial'
 
     def test_default_raw_queue_is_bounded_to_2048(self):
         """Fix 3: the default raw queue must be bounded, not an unbounded permanent

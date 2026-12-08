@@ -1,4 +1,6 @@
 import logging
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -46,7 +48,14 @@ class DaemonProcess:
         self._ready_event.clear()
         with self._log_lock:
             self.stdout_log.clear()
-        self.proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.proc = subprocess.Popen(
+            self.cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=(os.name == 'posix'),
+        )
         self._thread = threading.Thread(target=self._io_consumer, daemon=True)
         self._thread.start()
         if self.ready_phrase:
@@ -85,18 +94,30 @@ class DaemonProcess:
 
 
     def stop(self) -> None:
-        """Terminate the daemon, drain output, and close handles."""
+        """Terminate the daemon process group, drain output, and close handles."""
+        self._stop_event.set()
         proc = self.proc
         if proc and proc.poll() is None:
             self.logger.debug(f'[Daemon] ZERO-LEAKAGE: Terminating PID {proc.pid}...')
-            proc.terminate()
+            if os.name == 'posix':
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.terminate()
             try:
                 proc.wait(timeout=2.0)
             except subprocess.TimeoutExpired:
                 self.logger.warning('[Daemon] Process refused SIGTERM. Executing SIGKILL.')
-                proc.kill()
+                if os.name == 'posix':
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    proc.kill()
                 proc.wait()
-        self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
         if proc and proc.stdout:
