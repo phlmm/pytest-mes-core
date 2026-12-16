@@ -8,7 +8,7 @@ All protocols strictly return the immutable ValidatorResult contract.
 # 1. Core Contracts (The Currency)
 from .base import ValidatorResult
 from .block_storage import BlockDeviceValidator
-from .can_bus import CanTopologyValidator
+from .can_bus import CanTopologyValidator, read_can_health
 from .efuse import NvmemEfuseValidator
 
 # 2. System & Environment
@@ -48,6 +48,7 @@ __all__ = [
     # Networking & Communications
     "EthernetValidator",
     "CanTopologyValidator",
+    "read_can_health",
     "UartTopologyValidator",
 
     # Silicon & Memory

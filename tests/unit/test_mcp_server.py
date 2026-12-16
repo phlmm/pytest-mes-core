@@ -166,6 +166,7 @@ def test_server_station_lifecycle_tools(minimal_toml_path: Path):
 def test_server_board_run_commands():
     mock_t = MockTransport()
     mock_t.register_mock_response("echo hello", "hello")
+    mock_t.register_mock_response("wc -c < /etc/version", "6")
     mock_t.register_mock_response("cat /etc/version", "1.0.0")
     mock_t.register_mock_response(": > /tmp/test.txt.mcp_tmp", "")
     mock_t.register_mock_response(">> /tmp/test.txt.mcp_tmp", "")
@@ -274,8 +275,11 @@ def test_server_psu_tools():
     mock_psu.measure_voltage.return_value = 12.0
     mock_psu.measure_current.return_value = 1.25
 
+    from types import SimpleNamespace
+
+    psu_cfg = SimpleNamespace(default_voltage=12.0, default_current=2.0)
     manager._stations["st_psu"] = {
-        "config": MagicMock(),
+        "config": SimpleNamespace(psu_hardware=psu_cfg, state_machine=None),
         "psu": mock_psu,
         "transport": MagicMock(),
     }
@@ -290,6 +294,17 @@ def test_server_psu_tools():
     mock_psu.set_voltage.assert_called_with(12.5)
 
     assert psu_set_current_limit("st_psu", 2.0)["current_a"] == 2.0
+
+    # Caps: configured value + 10 %; force overrides; unknown limits need force.
+    mock_psu.set_voltage.reset_mock()
+    refused = psu_set_voltage("st_psu", 24.0)
+    assert refused["ok"] is False and "13.20V" in refused["error"]
+    assert not mock_psu.set_voltage.called
+    assert psu_set_voltage("st_psu", 24.0, force=True)["ok"] is True
+    assert psu_set_current_limit("st_psu", 5.0)["ok"] is False
+    assert psu_set_voltage("st_psu", -1.0, force=True)["ok"] is False
+    psu_cfg.default_current = None
+    assert "No default_current" in psu_set_current_limit("st_psu", 0.5)["error"]
 
     meas = psu_measure("st_psu")
     assert meas["voltage_v"] == 12.0

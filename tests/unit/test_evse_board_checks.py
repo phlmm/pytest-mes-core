@@ -54,16 +54,18 @@ def _rec():
 
 CAN_OK = """3: verdin-can1: <NOARP,UP,LOWER_UP,ECHO> mtu 16 qdisc pfifo_fast state UP
     can <BERR-REPORTING> state ERROR-ACTIVE (berr-counter tx 0 rx 0) restart-ms 0
+\t  bitrate 125000 sample-point 0.875
 \t  re-started bus-errors arbit-lost error-warn error-pass bus-off
 \t  0          {busx}          0          0          0          0         numtxqueues 1
 """
 
 
 def test_can_health_parses_iproute2_details():
-    mod = _load("test_05_evse_networks")
-    h = mod._can_health(FakeDut({"ip -details": CAN_OK.format(busx=3)}), "verdin-can1")
-    assert h == {"state": "ERROR-ACTIVE", "berr_tx": 0, "berr_rx": 0, "bus-errors": 3, "error-warn": 0,
-                 "error-pass": 0, "bus-off": 0}
+    from pytest_mes_core.protocols.can_bus import read_can_health
+
+    h = read_can_health(FakeDut({"ip -details": CAN_OK.format(busx=3)}), "verdin-can1")
+    assert h == {"state": "ERROR-ACTIVE", "bitrate": 125000, "berr_tx": 0, "berr_rx": 0, "bus-errors": 3,
+                 "error-warn": 0, "error-pass": 0, "bus-off": 0}
 
 
 def test_can_bus_errors_during_loopback_fail():

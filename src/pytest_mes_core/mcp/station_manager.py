@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import glob
 import subprocess
+import threading
+import time
 import tomllib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 import structlog
 
@@ -23,6 +25,33 @@ class StationManager:
 
     def __init__(self) -> None:
         self._stations: Dict[str, Dict[str, Any]] = {}
+        self._call_locks: Dict[str, threading.RLock] = {}
+        self._busy: Dict[str, tuple[str, float]] = {}
+        self._guard = threading.Lock()
+
+    @contextmanager
+    def station_call(self, station_id: str, tool: str, wait_s: float) -> Iterator[None]:
+        """Run one tool at a time per station: the SDK runs each call on its own worker thread.
+
+        Re-entrant, so a tool may call another tool on the same station.
+        """
+        with self._guard:
+            lock = self._call_locks.setdefault(station_id, threading.RLock())
+        if not lock.acquire(timeout=wait_s):
+            running, since = self._busy.get(station_id, ("another tool", time.monotonic()))
+            raise RuntimeError(
+                f"Station '{station_id}' is busy running {running} for {time.monotonic() - since:.0f}s. "
+                "Retry when it has finished."
+            )
+        outer = station_id not in self._busy
+        if outer:
+            self._busy[station_id] = (tool, time.monotonic())
+        try:
+            yield
+        finally:
+            if outer:
+                self._busy.pop(station_id, None)
+            lock.release()
 
     def connect(
         self,
@@ -241,9 +270,10 @@ class StationManager:
                 locks.enter_context(hardware_mutex(name, timeout_s=0))
             except HostMutexTimeoutError as e:
                 locks.close()
+                holder = str(e).rsplit("held by ", 1)[-1].rstrip(".")
                 raise RuntimeError(
-                    f"Bench busy: {name.split('_', 2)[2]} is held by another MCP session. "
-                    "Disconnect the other station first."
+                    f"Bench busy: {name.split('_', 2)[2]} is held by {holder}. "
+                    "Disconnect that session or stop that process first."
                 ) from e
 
     def _init_swd(self, config: Any) -> Any:

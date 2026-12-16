@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import json
 import posixpath
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,14 +16,10 @@ import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar, cast
 
 import structlog
-
-try:
-    from mcp.server.mcpserver import MCPServer
-except ImportError:
-    from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[attr-defined,no-redef]
+from mcp.server.mcpserver import Context, MCPServer
 
 from pytest_mes_core.mcp.station_manager import StationManager
 from pytest_mes_core.transports.base import TransportConnectionError, TransportError, TransportTimeoutError
@@ -41,10 +40,72 @@ except TypeError:
 
 manager = StationManager()
 
+MAX_TEXT_CHARS = 64 * 1024  # keeps a runaway log from flooding the agent's context
+STATION_BUSY_WAIT_S = 2.0
+
+
+def _normalize(result: Any) -> Any:
+    """Give every dict result the same `ok` / `error` keys and cap long text fields (keeping the end)."""
+    if not isinstance(result, dict):
+        return result
+    res = dict(result)
+    err = res.get("error") or res.get("error_msg")
+    if "ok" not in res:
+        res["ok"] = bool(res.get("success", res.get("passed", not err)))
+    if err and not res.get("error"):
+        res["error"] = err
+    capped = [k for k in ("stdout", "stderr", "output") if isinstance(res.get(k), str) and len(res[k]) > MAX_TEXT_CHARS]
+    for k in capped:
+        res[k] = res[k][-MAX_TEXT_CHARS:]
+    if capped:
+        res["truncated"] = capped
+    return res
+
+
+_Tool = TypeVar("_Tool", bound=Callable[..., Any])
+
+
+def tool(locked: bool = True) -> Callable[[_Tool], _Tool]:
+    """Register an MCP tool that runs one call at a time per station and returns a uniform result.
+
+    Args:
+        locked: False only for tools that read in-memory state and never touch hardware.
+    """
+
+    def decorator(fn: _Tool) -> _Tool:
+        sig = inspect.signature(fn)
+
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            station_id = sig.bind_partial(*args, **kwargs).arguments.get("station_id")
+            try:
+                if not locked or station_id is None:
+                    return _normalize(fn(*args, **kwargs))
+                with manager.station_call(station_id, fn.__name__, STATION_BUSY_WAIT_S):
+                    return _normalize(fn(*args, **kwargs))
+            except Exception as e:
+                return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+        return cast(_Tool, mcp.tool()(wrapper))
+
+    return decorator
+
+
+def _progress(ctx: Context | None, step: float, total: float, message: str) -> None:
+    """Report progress from a tool's worker thread; a no-op when the client did not ask for it."""
+    if ctx is None:
+        return
+    try:
+        import anyio.from_thread
+
+        anyio.from_thread.run(ctx.report_progress, step, total, message)
+    except Exception as e:
+        logger.debug("progress_report_failed", error=str(e))
+
 
 # --- Station Lifecycle ---
 
-@mcp.tool()
+@tool()
 def station_connect(
     station_id: str,
     config_path: str,
@@ -67,7 +128,7 @@ def station_connect(
     )
 
 
-@mcp.tool()
+@tool()
 def station_disconnect(station_id: str) -> dict[str, Any]:
     """Disconnect from a station, safely power off, and release hardware resources.
 
@@ -77,13 +138,13 @@ def station_disconnect(station_id: str) -> dict[str, Any]:
     return manager.disconnect(station_id)
 
 
-@mcp.tool()
+@tool()
 def station_list() -> list[dict[str, Any]]:
     """List all connected stations with their current FSM state."""
     return manager.list_stations()
 
 
-@mcp.tool()
+@tool()
 def station_status(station_id: str) -> dict[str, Any]:
     """Get detailed station status: FSM state, transport status, PSU readings.
 
@@ -93,7 +154,7 @@ def station_status(station_id: str) -> dict[str, Any]:
     return manager.get_status(station_id)
 
 
-@mcp.tool()
+@tool()
 def station_discover() -> dict[str, Any]:
     """Auto-discover connected hardware (serial TTY ports and USB recovery devices)."""
     return manager.discover()
@@ -101,7 +162,7 @@ def station_discover() -> dict[str, Any]:
 
 # --- State Machine Control ---
 
-@mcp.tool()
+@tool(locked=False)
 def fsm_state(station_id: str) -> dict[str, Any]:
     """Get the current physical state of the board.
 
@@ -125,7 +186,7 @@ def fsm_state(station_id: str) -> dict[str, Any]:
     }
 
 
-@mcp.tool()
+@tool()
 def fsm_boot_to_os(station_id: str) -> dict[str, Any]:
     """Boot the board from any state to Linux OS_USERLAND prompt.
 
@@ -144,7 +205,7 @@ def fsm_boot_to_os(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def fsm_boot_to_bootloader(station_id: str) -> dict[str, Any]:
     """Boot to U-Boot prompt, intercepting autoboot.
 
@@ -163,7 +224,7 @@ def fsm_boot_to_bootloader(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def fsm_boot_to_recovery(station_id: str) -> dict[str, Any]:
     """Enter SoC recovery/SDP mode for USB flashing.
 
@@ -182,7 +243,7 @@ def fsm_boot_to_recovery(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def fsm_power_off(station_id: str) -> dict[str, Any]:
     """Safely drop power to the DUT.
 
@@ -206,7 +267,7 @@ def fsm_power_off(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def fsm_energize(station_id: str) -> dict[str, Any]:
     """Apply power to the DUT.
 
@@ -229,7 +290,7 @@ def fsm_energize(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def fsm_mark_dirty(station_id: str) -> dict[str, Any]:
     """Mark state as DIRTY, forcing cold reboot on next transition.
 
@@ -249,7 +310,7 @@ def fsm_mark_dirty(station_id: str) -> dict[str, Any]:
 
 # --- Command Execution ---
 
-@mcp.tool()
+@tool()
 def board_run(
     station_id: str,
     command: str,
@@ -306,7 +367,7 @@ def board_run(
     }
 
 
-@mcp.tool()
+@tool()
 def board_run_ssh(
     station_id: str,
     command: str,
@@ -352,7 +413,7 @@ def board_run_ssh(
     }
 
 
-@mcp.tool()
+@tool()
 def board_run_serial(
     station_id: str,
     command: str,
@@ -398,7 +459,7 @@ def board_run_serial(
     }
 
 
-@mcp.tool()
+@tool()
 def board_expect(station_id: str, pattern: str, timeout: float = 30.0) -> dict[str, Any]:
     """Wait for a literal substring pattern on the ANSI-stripped serial stream.
 
@@ -425,7 +486,7 @@ def board_expect(station_id: str, pattern: str, timeout: float = 30.0) -> dict[s
     return {"matched": bool(matched), "pattern": pattern}
 
 
-@mcp.tool()
+@tool()
 def board_raw_write(station_id: str, data: str) -> dict[str, Any]:
     """Send raw ASCII/UTF-8 data directly to the board's serial port.
 
@@ -444,7 +505,7 @@ def board_raw_write(station_id: str, data: str) -> dict[str, Any]:
 
 # --- System Info & Manifest ---
 
-@mcp.tool()
+@tool()
 def manifest_harvest(station_id: str) -> dict[str, Any]:
     """Harvest full hardware manifest from the board (S/N, MACs, SoC, RAM, eMMC).
 
@@ -465,23 +526,44 @@ def manifest_harvest(station_id: str) -> dict[str, Any]:
         return {"error": str(e)}
 
 
-@mcp.tool()
-def board_read_file(station_id: str, path: str) -> dict[str, Any]:
-    """Read file content from the target board.
+@tool()
+def board_read_file(station_id: str, path: str, max_bytes: int = 65536, binary: bool = False) -> dict[str, Any]:
+    """Read a file from the target board.
 
     Args:
         station_id: Station identifier.
         path: Absolute path on the target.
+        max_bytes: Read at most this many bytes from the start of the file.
+        binary: Return the bytes as a hex string (needs xxd on the target) instead of text.
     """
     station = manager.get_station(station_id)
-    try:
-        result = station["transport"].safe_run(f"cat {shlex.quote(path)}", check_exit_code=False)
-        return {"path": path, "content": result.stdout, "ok": result.ok}
-    except Exception as e:
-        return {"path": path, "content": "", "ok": False, "error": str(e)}
+    transport = station["transport"]
+    q = shlex.quote(path)
+    size_res = transport.safe_run(f"wc -c < {q}", check_exit_code=False)
+    if not size_res.ok or not size_res.stdout.strip().isdigit():
+        return {"path": path, "content": "", "ok": False, "error": (size_res.stderr or size_res.stdout).strip() or "cannot read file"}
+    size = int(size_res.stdout.strip())
+    if binary:
+        cmd = f"xxd -p -l {int(max_bytes)} {q}"
+    else:
+        # BusyBox head lacks -c; dd bs=1 reads exactly max_bytes, also from /proc and /sys.
+        cmd = f"cat {q}" if size <= max_bytes else f"dd if={q} bs=1 count={int(max_bytes)} 2>/dev/null"
+    result = transport.safe_run(cmd, check_exit_code=False)
+    content = "".join(result.stdout.split()) if binary else result.stdout
+    out: dict[str, Any] = {
+        "path": path,
+        "content": content,
+        "encoding": "hex" if binary else "text",
+        "size_bytes": size,
+        "truncated": size > max_bytes,
+        "ok": result.ok,
+    }
+    if not result.ok:
+        out["error"] = result.stderr.strip() or f"exit code {result.exited}"
+    return out
 
 
-@mcp.tool()
+@tool()
 def board_write_file(station_id: str, path: str, content: str) -> dict[str, Any]:
     """Write text to a file on the target board atomically, using only the shell's printf.
 
@@ -511,7 +593,7 @@ def board_write_file(station_id: str, path: str, content: str) -> dict[str, Any]
         return {"path": path, "success": False, "exit_code": -1, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def board_file_exists(station_id: str, path: str) -> dict[str, Any]:
     """Check whether a file exists on the target board.
 
@@ -526,7 +608,7 @@ def board_file_exists(station_id: str, path: str) -> dict[str, Any]:
 
 # --- Protocol Validators ---
 
-@mcp.tool()
+@tool()
 def validate_ethernet_link(station_id: str, interface_key: str = "primary") -> dict[str, Any]:
     """Verify physical Ethernet link state and negotiated speed.
 
@@ -545,7 +627,7 @@ def validate_ethernet_link(station_id: str, interface_key: str = "primary") -> d
     return result.model_dump()
 
 
-@mcp.tool()
+@tool()
 def validate_ethernet_throughput(station_id: str, interface_key: str = "primary") -> dict[str, Any]:
     """Measure Ethernet MAC/DMA throughput using iperf3.
 
@@ -560,31 +642,45 @@ def validate_ethernet_throughput(station_id: str, interface_key: str = "primary"
     if interface_key not in config.ethernet:
         return {"error": f"Interface key '{interface_key}' not in station ethernet config"}
     eth_cfg = config.ethernet[interface_key]
+    if shutil.which("iperf3") is None:
+        return {"passed": False, "error": "iperf3 is not installed on this host"}
+    if not station["transport"].safe_run("command -v iperf3", check_exit_code=False).ok:
+        return {"passed": False, "error": "iperf3 is not installed on the target image"}
     result = EthernetValidator.measure_throughput(station["transport"], eth_cfg)
     return result.model_dump()
 
 
-@mcp.tool()
-def validate_can_bus(station_id: str, can_iface: str = "can0", bitrate: int = 500000) -> dict[str, Any]:
-    """Configure and test CAN bus interface.
+@tool()
+def validate_can_bus(
+    station_id: str, can_iface: str = "can0", configure: bool = False, bitrate: int = 500000
+) -> dict[str, Any]:
+    """Check a CAN controller's state, bitrate and error counters (read-only by default).
 
     Args:
         station_id: Station identifier.
         can_iface: CAN interface name on DUT.
-        bitrate: CAN bitrate in bps.
+        configure: First take the interface down, set `bitrate` and bring it up. This interrupts
+            any service using the bus (e.g. secc-dc-server).
+        bitrate: CAN bitrate in bps, used only with configure=True.
     """
     station = manager.get_station(station_id)
-    from pytest_mes_core.protocols.can_bus import CanTopologyValidator
+    from pytest_mes_core.protocols.can_bus import CAN_ERROR_COUNTERS, CanTopologyValidator, read_can_health
 
-    validator = CanTopologyValidator(station["transport"])
     try:
-        validator.configure_dut_interface(can_iface, bitrate=bitrate)
-        return {"passed": True, "interface": can_iface, "bitrate": bitrate}
+        if configure:
+            CanTopologyValidator(station["transport"]).configure_dut_interface(can_iface, bitrate=bitrate)
+        health = read_can_health(station["transport"], can_iface)
     except Exception as e:
-        return {"passed": False, "error_msg": str(e)}
+        return {"passed": False, "interface": can_iface, "error": str(e)}
+    problems = [f"state {health['state']}"] if health["state"] != "ERROR-ACTIVE" else []
+    problems += [f"{c}={health[c]}" for c in CAN_ERROR_COUNTERS if int(health.get(c, 0)) > 0]
+    out: dict[str, Any] = {"passed": not problems, "interface": can_iface, "configured": configure, **health}
+    if problems:
+        out["error"] = f"{can_iface}: " + ", ".join(problems)
+    return out
 
 
-@mcp.tool()
+@tool()
 def validate_i2c_bus(station_id: str, bus: int = 0) -> dict[str, Any]:
     """Scan I2C bus and return discovered device addresses.
 
@@ -603,22 +699,31 @@ def validate_i2c_bus(station_id: str, bus: int = 0) -> dict[str, Any]:
         return {"bus": bus, "devices": [], "error": str(e)}
 
 
-@mcp.tool()
-def validate_emmc_health(station_id: str, device_path: str = "/dev/mmcblk0") -> dict[str, Any]:
+@tool()
+def validate_emmc_health(station_id: str, device_path: str = "") -> dict[str, Any]:
     """Interrogate eMMC EXTCSD registers for health and Pre-EOL status.
 
     Args:
         station_id: Station identifier.
-        device_path: Block device path on target.
+        device_path: eMMC block device on the target; empty finds it (the card whose type is MMC).
     """
     station = manager.get_station(station_id)
     from pytest_mes_core.protocols.block_storage import BlockDeviceValidator
 
+    if not device_path:
+        # SD cards are mmcblk too: pick the whole device whose card type is MMC.
+        found = station["transport"].safe_run(
+            'for d in /sys/block/mmcblk?; do [ "$(cat $d/device/type 2>/dev/null)" = MMC ] && echo /dev/${d##*/}; done',
+            check_exit_code=False,
+        ).stdout.split()
+        if len(found) != 1:
+            return {"passed": False, "error": f"Cannot pick the eMMC automatically (found {found}); pass device_path."}
+        device_path = found[0]
     result = BlockDeviceValidator.verify_emmc_health(station["transport"], device_path=device_path)
     return result.model_dump()
 
 
-@mcp.tool()
+@tool()
 def validate_block_throughput(
     station_id: str,
     mount_point: str = "/mnt/sdcard",
@@ -645,7 +750,7 @@ def validate_block_throughput(
     return result.model_dump()
 
 
-@mcp.tool()
+@tool()
 def validate_ram(station_id: str, size_mb: int = 50, loops: int = 1) -> dict[str, Any]:
     """Stress RAM using memtester and check hardware EDAC counters.
 
@@ -657,11 +762,13 @@ def validate_ram(station_id: str, size_mb: int = 50, loops: int = 1) -> dict[str
     station = manager.get_station(station_id)
     from pytest_mes_core.protocols.memory import RamValidator
 
+    if not station["transport"].safe_run("command -v memtester", check_exit_code=False).ok:
+        return {"passed": False, "error": "memtester is not installed on the target image"}
     result = RamValidator.verify_ram_health(station["transport"], size_mb=size_mb, loops=loops)
     return result.model_dump()
 
 
-@mcp.tool()
+@tool()
 def validate_gpio_loopback(station_id: str, loopback_key: str = "primary") -> dict[str, Any]:
     """Verify physical signal propagation across a GPIO loopback pair.
 
@@ -683,7 +790,7 @@ def validate_gpio_loopback(station_id: str, loopback_key: str = "primary") -> di
 
 # --- Hardware Buses & Sysfs ---
 
-@mcp.tool()
+@tool()
 def i2c_read_byte(station_id: str, bus: int, chip_addr: str, reg_addr: str) -> dict[str, Any]:
     """Read a single byte from an I2C device register.
 
@@ -704,7 +811,7 @@ def i2c_read_byte(station_id: str, bus: int, chip_addr: str, reg_addr: str) -> d
         return {"bus": bus, "chip": chip_addr, "reg": reg_addr, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def i2c_write_byte(station_id: str, bus: int, chip_addr: str, reg_addr: str, value: str) -> dict[str, Any]:
     """Write a single byte to an I2C device register.
 
@@ -732,7 +839,7 @@ def _sysfs_path(path: str) -> str | None:
     return norm if norm.startswith("/sys/") else None
 
 
-@mcp.tool()
+@tool()
 def sysfs_read(station_id: str, path: str) -> dict[str, Any]:
     """Read a sysfs attribute on the board.
 
@@ -748,7 +855,7 @@ def sysfs_read(station_id: str, path: str) -> dict[str, Any]:
     return {"path": path, "value": result.stdout.strip(), "ok": result.ok}
 
 
-@mcp.tool()
+@tool()
 def sysfs_write(station_id: str, path: str, value: str) -> dict[str, Any]:
     """Write a sysfs attribute on the board.
 
@@ -776,7 +883,7 @@ def sysfs_write(station_id: str, path: str, value: str) -> dict[str, Any]:
 
 # --- Power Supply Control ---
 
-@mcp.tool()
+@tool()
 def psu_enable_output(station_id: str) -> dict[str, Any]:
     """Enable power supply output."""
     station = manager.get_station(station_id)
@@ -790,7 +897,7 @@ def psu_enable_output(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def psu_disable_output(station_id: str) -> dict[str, Any]:
     """Disable power supply output."""
     station = manager.get_station(station_id)
@@ -804,13 +911,53 @@ def psu_disable_output(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
-def psu_set_voltage(station_id: str, voltage: float) -> dict[str, Any]:
-    """Set power supply target voltage."""
+PSU_LIMIT_MARGIN = 1.10  # allowed headroom above the station's configured operating point
+
+
+def _psu_cap(station: dict[str, Any], kind: str) -> float | None:
+    """Highest safe setpoint from the station TOML: the PSU default, or the FSM target voltage."""
+    config = station["config"]
+    psu_cfg = getattr(config, "psu_hardware", None)
+    values = [getattr(psu_cfg, f"default_{kind}", None)]
+    if kind == "voltage" and getattr(config, "state_machine", None) is not None:
+        values.append(getattr(config.state_machine, "target_voltage", None))
+    configured = [float(v) for v in values if isinstance(v, (int, float)) and v > 0]
+    return max(configured) * PSU_LIMIT_MARGIN if configured else None
+
+
+def _psu_refusal(station: dict[str, Any], kind: str, value: float, force: bool) -> str | None:
+    unit = "V" if kind == "voltage" else "A"
+    if value < 0:
+        return f"Negative {kind} {value}{unit} rejected."
+    cap = _psu_cap(station, kind)
+    if force:
+        return None
+    if cap is None:
+        return f"No default_{kind} in [psu_hardware]: cannot check {value}{unit} is safe. Pass force=True to set it anyway."
+    if value > cap:
+        return (
+            f"{value}{unit} exceeds the station limit {cap:.2f}{unit} (configured value + 10 %). "
+            "Pass force=True only if this board is rated for it."
+        )
+    return None
+
+
+@tool()
+def psu_set_voltage(station_id: str, voltage: float, force: bool = False) -> dict[str, Any]:
+    """Set power supply target voltage, capped at the station's configured voltage + 10 %.
+
+    Args:
+        station_id: Station identifier.
+        voltage: Volts.
+        force: Allow a value above the cap (the board must be rated for it).
+    """
     station = manager.get_station(station_id)
     psu = station.get("psu")
     if not psu:
         return {"success": False, "error": "No PSU configured"}
+    refusal = _psu_refusal(station, "voltage", voltage, force)
+    if refusal:
+        return {"success": False, "error": refusal}
     try:
         psu.set_voltage(voltage)
         return {"success": True, "voltage_v": voltage}
@@ -818,13 +965,22 @@ def psu_set_voltage(station_id: str, voltage: float) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
-def psu_set_current_limit(station_id: str, current: float) -> dict[str, Any]:
-    """Set power supply current limit."""
+@tool()
+def psu_set_current_limit(station_id: str, current: float, force: bool = False) -> dict[str, Any]:
+    """Set power supply current limit, capped at the station's configured current + 10 %.
+
+    Args:
+        station_id: Station identifier.
+        current: Amps.
+        force: Allow a value above the cap (removes over-current protection for the board).
+    """
     station = manager.get_station(station_id)
     psu = station.get("psu")
     if not psu:
         return {"success": False, "error": "No PSU configured"}
+    refusal = _psu_refusal(station, "current", current, force)
+    if refusal:
+        return {"success": False, "error": refusal}
     try:
         if hasattr(psu, "set_current_limit"):
             psu.set_current_limit(current)
@@ -835,7 +991,7 @@ def psu_set_current_limit(station_id: str, current: float) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def psu_measure(station_id: str) -> dict[str, Any]:
     """Measure actual voltage and current (and power/temperature if supported) from power supply."""
     station = manager.get_station(station_id)
@@ -1116,7 +1272,7 @@ def _flash_tezi_via_usb_ncm_http(
             srv_thread.join(timeout=2.0)
 
 
-@mcp.tool()
+@tool()
 def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") -> dict[str, Any]:
     """Switch SD-Mux multiplexer routing to 'host', 'dut', or 'off'.
 
@@ -1141,7 +1297,7 @@ def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") 
         return {"error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def flash_tezi(
     station_id: str,
     image_path: str = "",
@@ -1150,6 +1306,7 @@ def flash_tezi(
     payload_uri: str = "",
     mux_key: str = "factory_media",
     stage_sd_mux: bool | None = None,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Flash board via NXP UUU / TI DFU + Toradex Easy Installer.
 
@@ -1240,6 +1397,7 @@ def flash_tezi(
         if fsm is not None and is_real_fsm and getattr(fsm, "state", None) != DutState.POWER_OFF:
             fsm.power_off()
         try:
+            _progress(ctx, 1, 4, "Staging the TEZI image onto the SD-Mux card")
             staged_sd_info = _stage_tezi_payload_to_sd_mux(sd_mux, tarball_path)
         except Exception as e:
             if stage_sd_mux is True:
@@ -1264,6 +1422,7 @@ def flash_tezi(
 
     method = "uuu_sd"
     try:
+        _progress(ctx, 2, 4, "Putting the board into USB recovery")
         if fsm is not None and is_real_fsm:
             state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
             if state_name != "RECOVERY" and not provisioner._is_device_in_recovery():
@@ -1276,6 +1435,7 @@ def flash_tezi(
                 sd_mux._set_mux_state("off")
 
         try:
+            _progress(ctx, 3, 4, "Installing with Toradex Easy Installer")
             success = provisioner.provision(
                 image_path=target_path,
                 serial_client=serial,
@@ -1286,6 +1446,7 @@ def flash_tezi(
             err_msg = str(e)
             if "No removable media detected" in err_msg and tarball_path is not None and serial is not None:
                 logger.info("SD-Mux media undetected by target; falling back to USB NCM HTTP feed")
+                _progress(ctx, 3, 4, "Installer did not see the SD card: feeding the image over USB network")
                 method = "usb_ncm_http"
                 success = _flash_tezi_via_usb_ncm_http(
                     tarball_path=tarball_path,
@@ -1302,6 +1463,7 @@ def flash_tezi(
                 and sd_mux is not None
             ):
                 logger.warning("USB recovery timed out after SD staging; falling back to U-Boot SD boot")
+                _progress(ctx, 3, 4, "USB recovery timed out: installing from the SD card via U-Boot")
                 method = "uboot_sd"
                 fsm.recovery_strategy.release_recovery(fsm)
                 fsm.power_off()
@@ -1329,6 +1491,7 @@ def flash_tezi(
             else:
                 return {"success": False, "error": err_msg}
 
+        _progress(ctx, 4, 4, "Flash finished" if success else "Flash failed")
         out: dict[str, Any] = {"success": bool(success), "method": method}
         if selected_mode:
             out["image_mode"] = selected_mode
@@ -1351,11 +1514,12 @@ def flash_tezi(
             transport.is_failed_over = True
 
 
-@mcp.tool()
+@tool()
 def flash_microchip(
     station_id: str,
     target_key: str = "pic18_coprocessor",
     firmware_path: str = "",
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Flash Microchip PIC firmware via IPECMD or pk2cmd using [microchip_targets.<key>].
 
@@ -1403,8 +1567,10 @@ def flash_microchip(
                 extra_flags=cfg.extra_flags,
             )
 
+        _progress(ctx, 0, 1, f"Flashing {fw_path.name} with {cfg.flasher}")
         with pickit.lock_usb_bus():
             success = provisioner.provision(fw_path)
+        _progress(ctx, 1, 1, "Flash finished" if success else "Flash failed")
         return {
             "success": bool(success),
             "target_key": target_key,
@@ -1416,7 +1582,85 @@ def flash_microchip(
         return {"success": False, "target_key": target_key, "flasher": cfg.flasher, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
+def pytest_run(
+    station_id: str,
+    tests: list[str] | None = None,
+    image_mode: str = "",
+    operator_id: str = "MCP-AGENT",
+    timeout_s: float = 3600.0,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """Run the station's real pytest suite and return its verdict.
+
+    Disconnects the station first (the DUT is powered off), because pytest needs the same serial
+    ports, SSH links and PSU. Call station_connect again afterwards to keep working with MCP tools.
+
+    Args:
+        station_id: Station identifier.
+        tests: Test files or node ids; default is the folder holding the station TOML.
+        image_mode: [image_profiles.<mode>]; default is the mode the station was connected with.
+        operator_id: Written to the telemetry records.
+        timeout_s: Kill the run after this many seconds.
+    """
+    import xml.etree.ElementTree as ET
+
+    from pytest_mes_core.utils.process import LiveProcess, ProcessTimeoutError
+
+    station = manager.get_station(station_id)
+    config_path = Path(station["config_path"]).resolve()
+    targets = tests or [str(config_path.parent)]
+    bad = [t for t in [*targets, operator_id, image_mode] if t.startswith("-") or "\x00" in t]
+    if bad:
+        return {"passed": False, "error": f"Options are not accepted here, only test paths: {bad}"}
+    mode = image_mode or station.get("image_mode") or ""
+
+    manager.disconnect(station_id)
+    junit = Path(tempfile.mkdtemp(prefix="mes_pytest_run_")) / "junit.xml"
+    cmd = [
+        sys.executable, "-m", "pytest", *targets, "-p", "mes_core", "-p", "no:cacheprovider",
+        f"--operator-id={operator_id}", f"--env-config={config_path}", f"--junitxml={junit}", "-rfEs",
+    ]
+    if mode:
+        cmd.append(f"--image-mode={mode}")
+    _progress(ctx, 0, 1, f"Running pytest on {', '.join(targets)}")
+    t0 = time.time()
+    try:
+        proc = LiveProcess(cmd, timeout_s, logger, cwd=config_path.parent).execute()
+    except ProcessTimeoutError:
+        return {"passed": False, "station_disconnected": True, "error": f"pytest did not finish within {timeout_s}s and was killed"}
+    _progress(ctx, 1, 1, "pytest finished")
+
+    counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    failed: list[str] = []
+    if junit.exists():
+        for suite in ET.parse(junit).getroot().iter("testsuite"):
+            for key in counts:
+                counts[key] += int(suite.get(key, 0))
+        for case in ET.parse(junit).getroot().iter("testcase"):
+            problem = case.find("failure")
+            if problem is None:
+                problem = case.find("error")
+            if problem is not None:
+                failed.append(f"{case.get('classname')}::{case.get('name')}: {(problem.get('message') or '')[:300]}")
+    # The plugin logs this when a run is incomplete (skips, deselection, missing modules): never a PASS.
+    incomplete = "session_incomplete_not_certified" in proc.stdout
+    reports_dir = config_path.parent / str(getattr(station["config"].telemetry, "log_directory", "") or "artifacts") / "html_reports"
+    reports = sorted(str(p) for p in reports_dir.glob("*/*.html") if p.stat().st_mtime >= t0) if reports_dir.exists() else []
+    return {
+        "passed": proc.returncode == 0 and not incomplete,
+        "exit_code": proc.returncode,
+        "incomplete": incomplete,
+        **counts,
+        "failed_tests": failed,
+        "reports": reports,
+        "duration_s": proc.duration_s,
+        "output": proc.stdout,
+        "station_disconnected": True,
+    }
+
+
+@tool()
 def flash_mcu(station_id: str, firmware_path: str, base_address: int = 0x08000000) -> dict[str, Any]:
     """Flash MCU firmware via probe-rs, pyOCD, or OpenOCD.
 
@@ -1439,7 +1683,7 @@ def flash_mcu(station_id: str, firmware_path: str, base_address: int = 0x0800000
 
 # --- U-Boot ---
 
-@mcp.tool()
+@tool()
 def uboot_env_get(station_id: str, variable: str) -> dict[str, Any]:
     """Read a U-Boot environment variable."""
     station = manager.get_station(station_id)
@@ -1456,7 +1700,7 @@ def uboot_env_get(station_id: str, variable: str) -> dict[str, Any]:
         return {"variable": variable, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def uboot_env_set(station_id: str, variable: str, value: str) -> dict[str, Any]:
     """Set a U-Boot environment variable."""
     station = manager.get_station(station_id)
@@ -1473,7 +1717,7 @@ def uboot_env_set(station_id: str, variable: str, value: str) -> dict[str, Any]:
         return {"success": False, "variable": variable, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def uboot_save_env(station_id: str) -> dict[str, Any]:
     """Commit U-Boot RAM environment to persistent flash."""
     station = manager.get_station(station_id)
@@ -1490,7 +1734,7 @@ def uboot_save_env(station_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def uboot_ping(station_id: str, ip: str) -> dict[str, Any]:
     """Execute ping from U-Boot network stack."""
     station = manager.get_station(station_id)
@@ -1509,7 +1753,7 @@ def uboot_ping(station_id: str, ip: str) -> dict[str, Any]:
 
 # --- Kernel Debug & Watchdog ---
 
-@mcp.tool()
+@tool()
 def kernel_dmesg(station_id: str, filter_pattern: str = "", lines: int = 50) -> dict[str, Any]:
     """Get kernel log (dmesg) with optional grep filter."""
     station = manager.get_station(station_id)
@@ -1525,7 +1769,7 @@ def kernel_dmesg(station_id: str, filter_pattern: str = "", lines: int = 50) -> 
         return {"output": "", "filter": filter_pattern, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def kernel_config_check(station_id: str, config_name: str) -> dict[str, Any]:
     """Check running kernel CONFIG_* setting in /proc/config.gz."""
     station = manager.get_station(station_id)
@@ -1537,7 +1781,7 @@ def kernel_config_check(station_id: str, config_name: str) -> dict[str, Any]:
         return {"config": config_name, "value": "", "present": False, "error": str(e)}
 
 
-@mcp.tool()
+@tool()
 def device_tree_read(station_id: str, path: str) -> dict[str, Any]:
     """Read a device tree property from /proc/device-tree."""
     if ".." in Path(path).parts:
@@ -1552,7 +1796,7 @@ def device_tree_read(station_id: str, path: str) -> dict[str, Any]:
     return {"path": path, "value": None, "error": "Property not found"}
 
 
-@mcp.tool()
+@tool(locked=False)
 def watchdog_status(station_id: str) -> dict[str, Any]:
     """Check UART kernel watchdog panic detection state."""
     station = manager.get_station(station_id)

@@ -1,6 +1,7 @@
+import re
 import shlex
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 import structlog
 
@@ -8,6 +9,34 @@ from pytest_mes_core.host_adapters import HostCanAdapter
 from pytest_mes_core.transports import DutTransport
 
 logger = structlog.get_logger('mes_core.protocols.can')
+
+_CAN_STATE_RE = re.compile(r'can (?:<[^>]*> )?state (\S+)')
+_CAN_BERR_RE = re.compile(r'berr-counter tx (\d+) rx (\d+)')
+_CAN_BITRATE_RE = re.compile(r'\bbitrate (\d+)')
+CAN_ERROR_COUNTERS = ('bus-errors', 'error-warn', 'error-pass', 'bus-off')
+
+
+def read_can_health(dut: DutTransport, interface: str) -> Dict[str, Union[int, str]]:
+    """Read-only CAN controller state, bitrate and cumulative error counters (iproute2 `ip -details -statistics`).
+
+    Raises:
+        RuntimeError: If the interface does not exist or is not a CAN controller.
+    """
+    res = dut.safe_run(f'ip -details -statistics link show {shlex.quote(interface)}', timeout_s=5.0)
+    state = _CAN_STATE_RE.search(res.stdout)
+    if not res.ok or not state:
+        raise RuntimeError(f'{interface}: no CAN controller state in `ip -details` output: {(res.stderr or res.stdout).strip()[:200]!r}')
+    health: Dict[str, Union[int, str]] = {'state': state.group(1)}
+    if (bitrate := _CAN_BITRATE_RE.search(res.stdout)):
+        health['bitrate'] = int(bitrate.group(1))
+    if (berr := _CAN_BERR_RE.search(res.stdout)):
+        health['berr_tx'], health['berr_rx'] = int(berr.group(1)), int(berr.group(2))
+    lines = res.stdout.splitlines()
+    for i, line in enumerate(lines[:-1]):
+        names = line.split()
+        if 'bus-off' in names:
+            health.update({n: int(v) for n, v in zip(names, lines[i + 1].split()) if n in CAN_ERROR_COUNTERS})
+    return health
 
 class CanTopologyValidator:
     """Validates CAN bus topology by orchestrating round-robin TX/RX tests.
@@ -35,15 +64,15 @@ class CanTopologyValidator:
             RuntimeError: If the interface fails to configure or transition to the UP state.
         """
         logger.info('configuring_target_interface_interface_bitrate_bps', interface=interface, bitrate=bitrate)
-        self.dut.safe_run(f'ip link set {interface} down')
+        self.dut.safe_run(f'ip link set {shlex.quote(interface)} down')
         time.sleep(0.1)
-        res_cfg = self.dut.safe_run(f'ip link set {interface} type can bitrate {bitrate}')
+        res_cfg = self.dut.safe_run(f'ip link set {shlex.quote(interface)} type can bitrate {bitrate}')
         if not res_cfg.ok:
             raise RuntimeError(f'Failed to set bitrate {bitrate} on {interface}: {res_cfg.stderr or res_cfg.stdout}')
-        res_up = self.dut.safe_run(f'ip link set {interface} up')
+        res_up = self.dut.safe_run(f'ip link set {shlex.quote(interface)} up')
         if not res_up.ok:
             raise RuntimeError(f'Failed to bring {interface} UP: {res_up.stderr or res_up.stdout}')
-        verify = self.dut.safe_run(f'ip link show {interface}')
+        verify = self.dut.safe_run(f'ip link show {shlex.quote(interface)}')
         if 'UP' not in verify.stdout:
             raise RuntimeError(f"Hardware Fault: {interface} refused to transition to UP state. Output: '{verify.stdout}'")
 
@@ -54,7 +83,7 @@ class CanTopologyValidator:
             interface: The name of the interface on the DUT to tear down.
         """
         logger.debug('tearing_down_target_interface', interface=interface)
-        self.dut.safe_run(f'ip link set {interface} down')
+        self.dut.safe_run(f'ip link set {shlex.quote(interface)} down')
 
     def _fire_and_reap(self, tx_node: str, rx_nodes: List[str], can_id: int, payload: bytes, timeout_s: float) -> bool:
         hex_data = ''.join([f'{b:02X}' for b in payload])

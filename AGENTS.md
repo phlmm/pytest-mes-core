@@ -173,10 +173,12 @@ Typical workflow:
 4. Execute board commands, file I/O, or protocol validators (`board_run`, `manifest_harvest`, `validate_*`, `kernel_dmesg`, `i2c_*`, `uboot_*`).
 5. Call `station_disconnect(station_id="bench1")` to power off the PSU, restore SD-Mux routing to `"dut"`, and close transports cleanly.
 
-### MCP Tools (50 Tools)
+### MCP Tools (51 Tools)
+
+Every tool result is a dict with `ok` (bool) and, on failure, `error`; exceptions come back as results too. A station runs one tool call at a time: a second call on a busy station is refused after 2 s with the name of the running tool (`fsm_state` and `watchdog_status` never wait). `stdout`, `stderr` and `output` are capped at 64 KiB, keeping the end, and listed in `truncated`. `flash_tezi`, `flash_microchip` and `pytest_run` send MCP progress notifications when the client asks for them.
 
 **Station Lifecycle**
-- `station_connect(station_id, config_path, image_mode="", os_password="")`: Load TOML config (with optional `[image_profiles.<mode>]`) and open transports, PSU, SWD probe, FSM, SD-Mux, and watchdog. Holds host-wide locks on the bench's serial ports and SSH hosts until disconnect, and refuses with `Bench busy` while another MCP session holds them.
+- `station_connect(station_id, config_path, image_mode="", os_password="")`: Load TOML config (with optional `[image_profiles.<mode>]`) and open transports, PSU, SWD probe, FSM, SD-Mux, and watchdog. Holds host-wide locks on the bench's serial ports and SSH hosts until disconnect, and refuses with `Bench busy` (naming the holder's PID) while another MCP session holds them.
 - `station_disconnect(station_id)`: Stop watchdog, turn off PSU output, switch SD-Mux to `"dut"`, disconnect SWD and transports.
 - `station_list()`: List connected station IDs, FSM states, transports, and PSU flags.
 - `station_status(station_id)`: Return FSM state, transport type, connection flags, PSU V/I, and watchdog panic state.
@@ -198,18 +200,18 @@ Typical workflow:
 - `board_expect(station_id, pattern, timeout=30.0)`: Wait for literal substring on ANSI-stripped serial stream.
 - `board_raw_write(station_id, data)`: Write raw UTF-8 text to serial port.
 - `manifest_harvest(station_id)`: Harvest board serials, MAC addresses, SoC model, RAM size, and eMMC info.
-- `board_read_file(station_id, path)`: Read a file from the DUT via `cat`.
+- `board_read_file(station_id, path, max_bytes=65536, binary=False)`: Read up to `max_bytes` from the start of a file (`truncated`, `size_bytes`); `binary=True` returns hex via `xxd -p`.
 - `board_write_file(station_id, path, content)`: Write text atomically via chunked `printf` octal escapes to `<path>.mcp_tmp`, then `mv` (no `base64`/`xxd` needed on the target).
 - `board_file_exists(station_id, path)`: Check path existence via `test -e`.
 
 **Protocol Validators**
 - `validate_ethernet_link(station_id, interface_key="primary")`: Verify PHY carrier lock and negotiated speed.
-- `validate_ethernet_throughput(station_id, interface_key="primary")`: Measure MAC/DMA throughput via `iperf3`.
-- `validate_can_bus(station_id, can_iface="can0", bitrate=500000)`: Configure SocketCAN bitrate and bring interface UP.
+- `validate_ethernet_throughput(station_id, interface_key="primary")`: Measure MAC/DMA throughput via `iperf3` (reports plainly when `iperf3` is missing on the host or target).
+- `validate_can_bus(station_id, can_iface="can0", configure=False, bitrate=500000)`: Read-only check of controller state (`ERROR-ACTIVE`), bitrate and error counters. `configure=True` first resets the interface to `bitrate`, interrupting services on the bus.
 - `validate_i2c_bus(station_id, bus=0)`: Run `i2cdetect` and return discovered hex addresses.
-- `validate_emmc_health(station_id, device_path="/dev/mmcblk0")`: Inspect eMMC EXTCSD lifetime and Pre-EOL fields.
+- `validate_emmc_health(station_id, device_path="")`: Inspect eMMC EXTCSD lifetime and Pre-EOL fields; an empty `device_path` picks the `mmcblk` device whose card type is MMC (not the SD card).
 - `validate_block_throughput(station_id, mount_point="/mnt/sdcard", test_file_size_mb=50, min_write_mbps=10.0)`: Measure `fdatasync` physical write speed.
-- `validate_ram(station_id, size_mb=50, loops=1)`: Run `memtester` and check EDAC counters.
+- `validate_ram(station_id, size_mb=50, loops=1)`: Run `memtester` and check EDAC counters (reports plainly when `memtester` is not on the image).
 - `validate_gpio_loopback(station_id, loopback_key="primary")`: Test TX -> RX propagation on a `[gpio_loopback.<key>]` pair.
 
 **Hardware Buses and Sysfs**
@@ -221,14 +223,15 @@ Typical workflow:
 **Power Supply Control**
 - `psu_enable_output(station_id)`: Enable bench PSU output.
 - `psu_disable_output(station_id)`: Disable bench PSU output.
-- `psu_set_voltage(station_id, voltage)`: Set PSU target voltage (V).
-- `psu_set_current_limit(station_id, current)`: Set PSU current limit (A).
+- `psu_set_voltage(station_id, voltage, force=False)`: Set PSU target voltage (V). Refused above the station's `[psu_hardware] default_voltage` / `[state_machine] target_voltage` + 10 % unless `force=True`.
+- `psu_set_current_limit(station_id, current, force=False)`: Set PSU current limit (A). Refused above `default_current` + 10 % unless `force=True`.
 - `psu_measure(station_id)`: Measure output voltage and current (plus power, temperature, input voltage on DPS-150).
 
 **Provisioning and Flashing**
 - `sd_mux_set_mode(station_id, mode, mux_key="factory_media")`: Switch USB-SD-Mux to `"host"`, `"dut"`, or `"off"`.
 - `flash_tezi(station_id, image_path="", tezi_key="os_ram_loader", image_mode="", payload_uri="", mux_key="factory_media", stage_sd_mux=None)`: Stage TEZI payload onto SD-Mux if available, enter recovery, push TEZI over NXP UUU / TI DFU, and fall back to USB NCM HTTP feed when removable media is undetected.
 - `flash_microchip(station_id, target_key="pic18_coprocessor", firmware_path="")`: Flash Microchip PIC targets via `ipecmd` or `pk2cmd` under the hardware USB bus mutex.
+- `pytest_run(station_id, tests=None, image_mode="", operator_id="MCP-AGENT", timeout_s=3600)`: Disconnect the station (DUT powered off), run the real suite (default: the folder holding the station TOML) and return `passed` (false for failures and for incomplete runs), counts, `failed_tests`, new HTML `reports` and the output tail. Call `station_connect` again afterwards.
 - `flash_mcu(station_id, firmware_path, base_address=0x08000000)`: Flash `.bin`/`.hex`/`.elf` onto MCU via SWD/JTAG (`probe-rs`, `pyOCD`, `OpenOCD`).
 
 **U-Boot Shell**

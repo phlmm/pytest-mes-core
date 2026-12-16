@@ -79,7 +79,7 @@ local-gui = [
 ]
 # MCP Server for AI Agent Access
 mcp = [
-    "mcp[cli]>=1.0.0",
+    "mcp[cli]>=2.2",  # 2.x moves stray stdout (child processes, prints) off the JSON-RPC wire
 ]
 # Install everything: pip install pytest-mes-core[all]
 all = [

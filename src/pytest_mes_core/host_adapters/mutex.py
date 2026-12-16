@@ -1,6 +1,7 @@
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -101,10 +102,17 @@ def hardware_mutex(resource_name: str, timeout_s: float=60.0) -> Iterator[None]:
                     logger.info('hardware_resource_name_is_currently_busy_worker_queued_timeout_timeout_s_s', resource_name=resource_name, timeout_s=timeout_s)
                     waiting_logged = True
                 if time.perf_counter() - t0 > timeout_s:
-                    err_msg = f'Failed to acquire {resource_name} after {timeout_s}s. Deadlock or ghost worker?'
+                    f.seek(0)
+                    holder = f.read().strip() or 'unknown process'
+                    err_msg = f'Failed to acquire {resource_name} after {timeout_s}s: held by {holder}.'
                     logger.critical('fatal_err_msg', err_msg=err_msg)
                     raise HostMutexTimeoutError(err_msg)
                 time.sleep(0.2)
+        # Record the holder so a refused caller can tell the user which process to stop.
+        f.seek(0)
+        f.truncate()
+        f.write(f'pid {os.getpid()} ({os.path.basename(sys.argv[0]) or "python"})\n')
+        f.flush()
         wait_duration = time.perf_counter() - t0
         if waiting_logged:
             logger.info('worker_successfully_acquired_resource_name_after_waiting_wait_duration_s', resource_name=resource_name, wait_duration=wait_duration)
