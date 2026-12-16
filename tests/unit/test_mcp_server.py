@@ -167,7 +167,9 @@ def test_server_board_run_commands():
     mock_t = MockTransport()
     mock_t.register_mock_response("echo hello", "hello")
     mock_t.register_mock_response("cat /etc/version", "1.0.0")
-    mock_t.register_mock_response("base64 -d > /tmp/test.txt", "")
+    mock_t.register_mock_response(": > /tmp/test.txt.mcp_tmp", "")
+    mock_t.register_mock_response(">> /tmp/test.txt.mcp_tmp", "")
+    mock_t.register_mock_response("mv /tmp/test.txt.mcp_tmp /tmp/test.txt", "")
     mock_t.register_mock_response("test -e /etc/hosts", "")
     manager._stations["st_cmd"] = {
         "config": MagicMock(),
@@ -816,3 +818,61 @@ def test_stage_tezi_payload_waits_for_udev_and_udisks2(monkeypatch, tmp_path: Pa
     assert any(c[:2] == ["udevadm", "settle"] for c in calls)
     assert sum(1 for c in calls if c[:3] == ["udisksctl", "info", "-b"]) >= 2
     assert not any(c[0] == "gdbus" for c in calls)
+
+
+def test_second_session_on_same_bench_is_refused_until_disconnect(tmp_path: Path):
+    port = f"/dev/null-mes-test-{tmp_path.name}"  # unique per test: the lock files are host-wide
+    toml = tmp_path / "station_env.toml"
+    toml.write_text(
+        '[station_meta]\nfacility = "f"\njig_id = "j"\n[telemetry]\nenabled = false\n'
+        f'[host_serial.debug_port]\nport = "{port}"\nbaudrate = 115200\n'
+    )
+    first, second = StationManager(), StationManager()
+    assert "error" not in first.connect("a", toml)
+    busy = second.connect("b", toml)
+    assert "Bench busy" in busy["error"] and port in busy["error"]
+    first.disconnect("a")
+    assert "error" not in second.connect("b", toml)
+    second.disconnect("b")
+
+
+@pytest.mark.parametrize("shell", [["dash", "-c"], ["busybox", "sh", "-c"]])
+def test_board_write_file_round_trips_through_posix_printf(tmp_path: Path, shell: list[str]):
+    import shutil
+    import subprocess
+
+    if shutil.which(shell[0]) is None:
+        pytest.skip(f"{shell[0]} not installed")
+
+    class ShellTransport:
+        def safe_run(self, cmd: str, check_exit_code: bool = False, **kw: object) -> CommandResult:
+            p = subprocess.run([*shell, cmd], capture_output=True, text=True)
+            return CommandResult(cmd, p.stdout, p.stderr, p.returncode, p.returncode == 0, 0.0)
+
+    manager._stations["st_sh"] = {"transport": ShellTransport()}
+    content = "50% 'quoted' \"dq\" \\n \\\\ $HOME `x`\n" * 40 + "ünïcode ✓\n"
+    target = tmp_path / "out.ini"
+    res = board_write_file("st_sh", str(target), content)
+    assert res["success"], res
+    assert target.read_text(encoding="utf-8") == content
+    assert not (tmp_path / "out.ini.mcp_tmp").exists()
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_board_run_only_reruns_on_uart_when_asked(retry: bool):
+    from pytest_mes_core.transports.base import TransportConnectionError
+    from pytest_mes_core.transports.failover import FailoverTransport
+
+    ssh, uart = MagicMock(), MagicMock()
+    ssh.is_connected = uart.is_connected = True
+    ssh.safe_run.side_effect = TransportConnectionError("SSH reset")
+    uart.safe_run.return_value = CommandResult("x", "done", "", 0, True, 0.0)
+    manager._stations["st_fo"] = {"transport": FailoverTransport(primary=ssh, fallback=uart)}
+
+    res = board_run("st_fo", "evse-nvmem-tool serial set X", retry_on_failover=retry)
+
+    ran_on_uart = [c.args[0] for c in uart.safe_run.call_args_list if c.args[0] != "\n"]
+    if retry:
+        assert res["ok"] and ran_on_uart == ["evse-nvmem-tool serial set X"]
+    else:
+        assert not res["ok"] and "may or may not have run" in res["error"] and ran_on_uart == []

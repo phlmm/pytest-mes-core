@@ -176,7 +176,7 @@ Typical workflow:
 ### MCP Tools (50 Tools)
 
 **Station Lifecycle**
-- `station_connect(station_id, config_path, image_mode="", os_password="")`: Load TOML config (with optional `[image_profiles.<mode>]`) and open transports, PSU, SWD probe, FSM, SD-Mux, and watchdog.
+- `station_connect(station_id, config_path, image_mode="", os_password="")`: Load TOML config (with optional `[image_profiles.<mode>]`) and open transports, PSU, SWD probe, FSM, SD-Mux, and watchdog. Holds host-wide locks on the bench's serial ports and SSH hosts until disconnect, and refuses with `Bench busy` while another MCP session holds them.
 - `station_disconnect(station_id)`: Stop watchdog, turn off PSU output, switch SD-Mux to `"dut"`, disconnect SWD and transports.
 - `station_list()`: List connected station IDs, FSM states, transports, and PSU flags.
 - `station_status(station_id)`: Return FSM state, transport type, connection flags, PSU V/I, and watchdog panic state.
@@ -192,14 +192,14 @@ Typical workflow:
 - `fsm_mark_dirty(station_id)`: Mark FSM state `DIRTY` to force a cold reboot on next transition.
 
 **Command Execution, Files, and Manifest**
-- `board_run(station_id, command, timeout=30.0, check_exit_code=True)`: Run shell command over primary/failover transport (`ok=False` on non-zero exit).
+- `board_run(station_id, command, timeout=30.0, check_exit_code=True, retry_on_failover=False)`: Run shell command over primary/failover transport (`ok=False` on non-zero exit). If SSH drops mid-command it returns an error instead of re-running on UART; set `retry_on_failover=True` only for read-only or idempotent commands.
 - `board_run_ssh(station_id, command, timeout=30.0, check_exit_code=True)`: Run command strictly over SSH.
 - `board_run_serial(station_id, command, timeout=30.0, check_exit_code=True)`: Run command strictly over serial UART.
 - `board_expect(station_id, pattern, timeout=30.0)`: Wait for literal substring on ANSI-stripped serial stream.
 - `board_raw_write(station_id, data)`: Write raw UTF-8 text to serial port.
 - `manifest_harvest(station_id)`: Harvest board serials, MAC addresses, SoC model, RAM size, and eMMC info.
 - `board_read_file(station_id, path)`: Read a file from the DUT via `cat`.
-- `board_write_file(station_id, path, content)`: Write text to a file on the DUT safely via base64 decode.
+- `board_write_file(station_id, path, content)`: Write text atomically via chunked `printf` octal escapes to `<path>.mcp_tmp`, then `mv` (no `base64`/`xxd` needed on the target).
 - `board_file_exists(station_id, path)`: Check path existence via `test -e`.
 
 **Protocol Validators**

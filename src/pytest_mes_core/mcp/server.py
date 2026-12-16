@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import posixpath
 import re
@@ -24,7 +23,7 @@ except ImportError:
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[attr-defined,no-redef]
 
 from pytest_mes_core.mcp.station_manager import StationManager
-from pytest_mes_core.transports.base import TransportError, TransportTimeoutError
+from pytest_mes_core.transports.base import TransportConnectionError, TransportError, TransportTimeoutError
 
 logger = structlog.get_logger("mes_core.mcp.server")
 
@@ -256,6 +255,7 @@ def board_run(
     command: str,
     timeout: float = 30.0,
     check_exit_code: bool = True,
+    retry_on_failover: bool = False,
 ) -> dict[str, Any]:
     """Execute a shell command on the board via failover transport (SSH with UART fallback).
 
@@ -264,6 +264,8 @@ def board_run(
         command: Shell command to execute.
         timeout: Maximum seconds to wait.
         check_exit_code: If true, marks ok=False on non-zero exit code.
+        retry_on_failover: Re-run the command on UART if SSH drops mid-command. Only for read-only or
+            idempotent commands: the first attempt may already have run.
     """
     station = manager.get_station(station_id)
     transport = station.get("transport")
@@ -276,8 +278,14 @@ def board_run(
             return {"error": f"Transport is offline: {e}"}
     try:
         result = transport.safe_run(
-            command, timeout_s=timeout, check_exit_code=False, auto_retry=True
+            command, timeout_s=timeout, check_exit_code=False, auto_retry=retry_on_failover
         )
+    except TransportConnectionError as e:
+        msg = (
+            f"Link lost mid-command ({e}); it may or may not have run on the board. Check its effect, "
+            "then re-run (pass retry_on_failover=True only for read-only or idempotent commands)."
+        )
+        return {"command": command, "stdout": "", "stderr": msg, "exit_code": -1, "ok": False, "duration_s": 0.0, "error": msg}
     except Exception as e:
         return {
             "command": command,
@@ -475,7 +483,7 @@ def board_read_file(station_id: str, path: str) -> dict[str, Any]:
 
 @mcp.tool()
 def board_write_file(station_id: str, path: str, content: str) -> dict[str, Any]:
-    """Write string content to a file on the target board via base64 encoding.
+    """Write text to a file on the target board atomically, using only the shell's printf.
 
     Args:
         station_id: Station identifier.
@@ -483,13 +491,22 @@ def board_write_file(station_id: str, path: str, content: str) -> dict[str, Any]
         content: Text content to write.
     """
     station = manager.get_station(station_id)
-    b64 = base64.b64encode(content.encode("utf-8")).decode("ascii")
-    # TODO: one base64 line exceeds the serial line limit (~4095 chars) for larger files and gets truncated;
-    # write in chunks (printf >> tmp, then base64 -d tmp > path) as AGENTS.md describes.
-    cmd = f"printf '%s' '{b64}' | base64 -d > {shlex.quote(path)}"
+    transport = station["transport"]
+    q_tmp, q_path = shlex.quote(f"{path}.mcp_tmp"), shlex.quote(path)
+    data = content.encode("utf-8")
+    # Octal escapes need no base64/xxd on the target; 512 bytes = 2 KiB per line, under the serial line limit.
+    chunks = ["".join(f"\\{b:03o}" for b in data[i : i + 512]) for i in range(0, len(data), 512)]
     try:
-        result = station["transport"].safe_run(cmd, check_exit_code=False)
-        return {"path": path, "success": result.ok, "exit_code": result.exited}
+        result = transport.safe_run(f": > {q_tmp}", check_exit_code=False)
+        for chunk in chunks:
+            if not result.ok:
+                break
+            result = transport.safe_run(f"printf '{chunk}' >> {q_tmp}", check_exit_code=False)
+        if result.ok:
+            result = transport.safe_run(f"mv {q_tmp} {q_path} && sync", check_exit_code=False)
+        if not result.ok:
+            transport.safe_run(f"rm -f {q_tmp}", check_exit_code=False)
+        return {"path": path, "success": result.ok, "exit_code": result.exited, "bytes": len(data)}
     except Exception as e:
         return {"path": path, "success": False, "exit_code": -1, "error": str(e)}
 

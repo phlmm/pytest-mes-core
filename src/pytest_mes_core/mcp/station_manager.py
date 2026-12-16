@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import subprocess
 import tomllib
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -50,6 +51,7 @@ class StationManager:
         if not config_path.exists():
             return {"error": f"Config file not found: {config_path}"}
 
+        locks = ExitStack()
         try:
             from pytest_mes_core.config import StationEnvironment
 
@@ -69,6 +71,8 @@ class StationManager:
             ssh = None
             transport = None
 
+            if mock_transport is None:
+                self._lock_bench(config, locks)
             if mock_transport is not None:
                 transport = mock_transport
             else:
@@ -120,6 +124,7 @@ class StationManager:
 
             swd = self._init_swd(config)
             if transport is None and swd is None:
+                locks.close()
                 return {"error": "No enabled serial, SSH, or SWD transport configured in station environment"}
 
             # Initialize PSU if configured
@@ -130,6 +135,7 @@ class StationManager:
             if config.state_machine and config.state_machine.enabled:
                 if serial is None:
                     self._cleanup_partial(psu=psu, transport=transport, ssh=ssh, serial=serial, swd=swd)
+                    locks.close()
                     return {"error": "State machine requires an enabled host_serial transport"}
                 from pytest_mes_core.state_machine import EmbeddedLinuxStateMachine
 
@@ -185,6 +191,7 @@ class StationManager:
                 "sd_mux": sd_mux,
                 "sd_muxes": sd_muxes,
                 "watchdog": watchdog,
+                "locks": locks,
             }
 
             state_name = "UNKNOWN"
@@ -212,8 +219,32 @@ class StationManager:
                 serial=locals().get("serial"),
                 swd=locals().get("swd"),
             )
+            locks.close()
             logger.exception("Failed to connect station", station_id=station_id, error=str(e))
             return {"error": str(e)}
+
+    @staticmethod
+    def _lock_bench(config: Any, locks: ExitStack) -> None:
+        """Hold the bench's serial ports and SSH hosts until disconnect.
+
+        Another MCP server, or a second station_id on the same bench, would otherwise power-cycle
+        and drive the board underneath this session. Fails at once instead of queueing.
+        """
+        from pytest_mes_core.host_adapters.mutex import HostMutexTimeoutError, hardware_mutex
+
+        resources = sorted(
+            {f"bench_serial_{c.port}" for c in config.host_serial.values() if c.enabled}
+            | {f"bench_ssh_{c.ip_address}" for c in config.ssh_targets.values() if c.enabled}
+        )
+        for name in resources:
+            try:
+                locks.enter_context(hardware_mutex(name, timeout_s=0))
+            except HostMutexTimeoutError as e:
+                locks.close()
+                raise RuntimeError(
+                    f"Bench busy: {name.split('_', 2)[2]} is held by another MCP session. "
+                    "Disconnect the other station first."
+                ) from e
 
     def _init_swd(self, config: Any) -> Any:
         """Initialize MCU SWD/JTAG transport from enabled target config."""
@@ -374,6 +405,10 @@ class StationManager:
             return {"success": True, "station_id": station_id}
         except Exception as e:
             return {"error": str(e)}
+        finally:
+            locks = station.get("locks")
+            if locks is not None:
+                locks.close()
 
     def disconnect_all(self) -> None:
         """Safely power off and disconnect all active stations on server shutdown."""
