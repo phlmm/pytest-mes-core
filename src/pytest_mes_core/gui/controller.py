@@ -51,6 +51,10 @@ class MesTestController:
         async with self._get_lock():
             if self.is_running:
                 raise RuntimeError("A test is already running.")
+            # These come from the HTTP API: a leading '-' would be parsed as a pytest option (e.g. --basetemp deletes a dir).
+            for name, value in (("project_path", project_path), ("operator_id", operator_id), ("env_config", env_config or "")):
+                if value.startswith("-") or "\0" in value:
+                    raise RuntimeError(f"Invalid {name}: {value!r}")
 
             cmd = [sys.executable, "-m", "pytest", project_path, "-p", "mes_core", f"--operator-id={operator_id}"]
             if env_config:

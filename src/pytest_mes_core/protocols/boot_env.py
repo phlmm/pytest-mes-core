@@ -1,3 +1,4 @@
+import ipaddress
 import re
 from typing import Optional
 
@@ -61,7 +62,7 @@ class UBootShell:
 
     def ping(self, ip: str) -> bool:
         """Executes a ping from the U-Boot network stack to verify Ethernet PHY connectivity."""
-        _validate_single_line(ip, "ip")
+        ipaddress.ip_address(_validate_single_line(ip, "ip"))
         logger.debug("uboot_pinging_ip", ip=ip)
         res = self.dut.safe_run(f"ping {ip}", timeout_s=5.0, expected_prompt=self.prompt)
         return "is alive" in res.stdout
@@ -69,8 +70,10 @@ class UBootShell:
 
     def tftp_boot(self, filename: str, load_addr: str = "${loadaddr}") -> bool:
         """Attempts to download a payload into RAM via TFTP."""
-        _validate_single_line(filename, "filename")
-        _validate_single_line(load_addr, "load_addr")
+        for field, value in (("filename", filename), ("load_addr", load_addr)):
+            # Interpolated into one U-Boot command line: ';' or whitespace would chain extra commands.
+            if re.search(r"[\s;|&]", value):
+                raise ValueError(f"U-Boot {field} cannot contain whitespace or command separators.")
         logger.info("tftp_downloading_file", filename=filename, load_addr=load_addr)
         res = self.dut.safe_run(f"tftpboot {load_addr} {filename}", timeout_s=60.0, expected_prompt=self.prompt)
         if "Bytes transferred" in res.stdout and "TFTP error" not in res.stdout:

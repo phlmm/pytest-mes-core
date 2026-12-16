@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import posixpath
 import shlex
 from pathlib import Path
 from typing import Any
@@ -687,6 +688,12 @@ def i2c_write_byte(station_id: str, bus: int, chip_addr: str, reg_addr: str, val
         return {"success": False, "error": str(e)}
 
 
+def _sysfs_path(path: str) -> str | None:
+    """Normalized path if it stays under /sys/, else None (tools run as root on the DUT)."""
+    norm = posixpath.normpath(path)
+    return norm if norm.startswith("/sys/") else None
+
+
 @mcp.tool()
 def sysfs_read(station_id: str, path: str) -> dict[str, Any]:
     """Read a sysfs attribute on the board.
@@ -695,8 +702,11 @@ def sysfs_read(station_id: str, path: str) -> dict[str, Any]:
         station_id: Station identifier.
         path: Path in /sys/.
     """
+    sys_path = _sysfs_path(path)
+    if sys_path is None:
+        return {"path": path, "error": "path must be under /sys/"}
     station = manager.get_station(station_id)
-    result = station["transport"].safe_run(f"cat {shlex.quote(path)}", check_exit_code=False)
+    result = station["transport"].safe_run(f"cat {shlex.quote(sys_path)}", check_exit_code=False)
     return {"path": path, "value": result.stdout.strip(), "ok": result.ok}
 
 
@@ -709,11 +719,14 @@ def sysfs_write(station_id: str, path: str, value: str) -> dict[str, Any]:
         path: Path in /sys/.
         value: Value to write.
     """
+    sys_path = _sysfs_path(path)
+    if sys_path is None:
+        return {"path": path, "value": value, "success": False, "error": "path must be under /sys/"}
     station = manager.get_station(station_id)
     escaped_val = value.replace("'", "'\"'\"'")
     try:
         result = station["transport"].safe_run(
-            f"echo '{escaped_val}' > {shlex.quote(path)}", check_exit_code=False
+            f"echo '{escaped_val}' > {shlex.quote(sys_path)}", check_exit_code=False
         )
         out = {"path": path, "value": value, "success": result.ok}
         if not result.ok and result.stderr.strip():
