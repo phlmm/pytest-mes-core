@@ -129,6 +129,17 @@ def test_apply_image_profile_rejects_unknown_mode_when_profiles_defined():
         apply_image_profile(bom, image_mode="factory")
 
 
+def test_apply_image_profile_rejects_typo_when_no_profiles_defined():
+    from pytest_mes_core.plugins.core_config import apply_image_profile
+
+    data = _base_bom_data()
+    data.pop("image_profiles", None)
+    bom = StationEnvironment.model_validate(data)
+    apply_image_profile(bom, image_mode="release")
+    with pytest.raises(ValueError, match="Unknown image_mode 'relase'"):
+        apply_image_profile(bom, image_mode="relase")
+
+
 def test_fsm_password_prompt_raises_without_password_and_writes_with_password():
     serial_mock = MagicMock()
 
@@ -271,6 +282,14 @@ def test_evse_station_tomls_load_and_apply_profiles():
         assert bom_rel.state_machine.immutable_rootfs is True
         assert bom_rel.state_machine.storage_data_encrypted == "/dev/mapper/encdata"
         assert bom_rel.state_machine.get_os_password() == "test-pw"
+
+        bom_emc = load_toml_config(path, StationEnvironment)
+        apply_image_profile(bom_emc, "emc-test")
+        assert machine_slug in bom_emc.tezi_provisioning["os_ram_loader"].payload_uri
+        assert "evse-image-emc-test-Tezi.tar" in bom_emc.tezi_provisioning["os_ram_loader"].payload_uri
+        assert bom_emc.state_machine.immutable_rootfs is False
+        assert bom_emc.state_machine.storage_data_encrypted is None
+        assert bom_emc.state_machine.get_os_password() is None
 
 
 def test_evse_validate_os_context_release_and_debug_modes():
@@ -506,3 +525,72 @@ def test_evse_legacy_tezi_devserial_and_test_02_removed():
         assert ".write_text(generated_uuid" not in flash_text
     finally:
         cleanup()
+
+
+def test_cli_accepts_custom_emc_test_image_mode_and_rejects_unknown(pytester, monkeypatch):
+    src_dir = str(Path(__file__).resolve().parents[2] / "src")
+    monkeypatch.setenv("PYTHONPATH", f"{src_dir}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+
+    toml_path = pytester.makefile(
+        ".toml",
+        """
+[station_meta]
+facility = "bench"
+jig_id = "JIG-01"
+
+[telemetry]
+exporter_type = "jsonl"
+log_directory = "artifacts/evse_telemetry"
+
+[state_machine]
+enabled = true
+
+[tezi_provisioning.os_ram_loader]
+enabled = true
+tezi_folder_path = "/opt/tezi/recovery"
+payload_uri = "/opt/images/default-Tezi.tar"
+
+[image_profiles.emc-test]
+payload_uri = "/opt/images/evse-image-emc-test-Tezi.tar"
+immutable_rootfs = false
+storage_data_encrypted = ""
+require_password = false
+""",
+    )
+
+    pytester.makepyfile(
+        """
+def test_emc_profile_applied(mes_env):
+    assert mes_env.tezi_provisioning["os_ram_loader"].payload_uri == "/opt/images/evse-image-emc-test-Tezi.tar"
+    assert mes_env.state_machine.immutable_rootfs is False
+    assert mes_env.state_machine.storage_data_encrypted is None
+    assert mes_env.state_machine.get_os_password() is None
+"""
+    )
+
+    ok_res = pytester.runpytest_subprocess(
+        "-p",
+        "no:mes_core",
+        "-p",
+        "pytest_mes_core.plugin",
+        "--operator-id=OP-EMC",
+        "--image-mode=emc-test",
+        "--mock-hardware",
+        f"--env-config={toml_path}",
+    )
+    assert ok_res.ret == 0, ok_res.stdout.str() + "\n" + ok_res.stderr.str()
+    ok_res.assert_outcomes(passed=1)
+
+    bad_res = pytester.runpytest_subprocess(
+        "-p",
+        "no:mes_core",
+        "-p",
+        "pytest_mes_core.plugin",
+        "--operator-id=OP-EMC",
+        "--image-mode=nonexistent",
+        "--mock-hardware",
+        f"--env-config={toml_path}",
+    )
+    assert bad_res.ret == 2
+    combined = bad_res.stdout.str() + "\n" + bad_res.stderr.str()
+    assert "[CONFIG FATAL]" in combined

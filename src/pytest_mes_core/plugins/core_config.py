@@ -77,7 +77,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption('--generate-mes-config', action='store_true', help='Generates a default TOML template and exits.')
     group.addoption('--hold-on-fail', action='store_true', help='Ergonomic debugging flag. Pauses execution and keeps hardware powered on if a test fails.')
     group.addoption('--mock-hardware', action='store_true', default=False, help='Bypasses physical transports. Injects a Mock Transport for CI/CD pipeline testing.')
-    group.addoption('--image-mode', action='store', default='debug', choices=('debug', 'release'), help='Image profile to apply from [image_profiles.<mode>] (debug or release).')
+    group.addoption('--image-mode', action='store', default='debug', help='Image profile to apply from [image_profiles.<mode>] (e.g. debug, release, emc-test).')
     group.addoption('--os-password', action='store', default=None, help='Root login password for RELEASE images (overrides MES_OS_PASSWORD).')
     group.addoption('--calibration-git-token', action='store', default=None, help='Git Bearer Token for cloning the calibration values repository.')
     group.addoption('--calibration-git-user', action='store', default=None, help='Git Username for Basic Authentication (paired with token/password).')
@@ -140,6 +140,9 @@ def apply_image_profile(
 ) -> None:
     """Apply [image_profiles.<mode>] settings onto a loaded StationEnvironment."""
     if not bom.image_profiles:
+        # No profiles to validate against: still reject typos like --image-mode=relase instead of running silently.
+        if image_mode not in ('debug', 'release'):
+            raise ValueError(f"Unknown image_mode {image_mode!r}; no [image_profiles] defined, expected 'debug' or 'release'.")
         return
     profile = bom.image_profiles.get(image_mode)
     if profile is None:
@@ -250,7 +253,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if toml_path.exists():
         try:
             bom = load_toml_config(toml_path, StationEnvironment)
-            image_mode = str(config.getoption('--image-mode', default='debug') or 'debug').lower()
+            image_mode = str(config.getoption('--image-mode', default='debug') or 'debug')
             try:
                 apply_image_profile(bom, image_mode=image_mode, cli_os_password=config.getoption('--os-password', default=None))
             except ValueError as e:
