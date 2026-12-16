@@ -142,7 +142,7 @@ class TeziProvisioningConfig(BaseHardwareConfig):
 
 class MicrochipIcpConfig(BaseHardwareConfig):
     flasher: Literal["ipecmd", "pk2cmd"] = Field(default="ipecmd")
-    ipecmd_path: str = Field(default="/opt/microchip/mplabx/v6.15/mplab_platform/mplab_ipe/ipecmd.jar")
+    ipecmd_path: str = Field(default="/opt/microchip/mplabx/v6.20/mplab_platform/mplab_ipe/ipecmd.sh")
     pk2cmd_path: str = Field(default="pk2cmd")
     device: str
     tool_serial: str

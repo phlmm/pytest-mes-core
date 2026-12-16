@@ -465,6 +465,8 @@ def board_write_file(station_id: str, path: str, content: str) -> dict[str, Any]
     """
     station = manager.get_station(station_id)
     b64 = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    # TODO: one base64 line exceeds the serial line limit (~4095 chars) for larger files and gets truncated;
+    # write in chunks (printf >> tmp, then base64 -d tmp > path) as AGENTS.md describes.
     cmd = f"printf '%s' '{b64}' | base64 -d > {shlex.quote(path)}"
     try:
         result = station["transport"].safe_run(cmd, check_exit_code=False)

@@ -171,7 +171,7 @@ class HeadlessBarcodeScanner(BaseHostAdapter):
                     key = categorize(event)
                     if key is None:
                         continue
-                    keycode = key.keycode[0] if isinstance(key.keycode, list) else key.keycode
+                    keycode = key.keycode[0] if isinstance(key.keycode, (list, tuple)) else key.keycode
                     if keycode in ('KEY_LEFTSHIFT', 'KEY_RIGHTSHIFT'):
                         if event.value in (1, 2):
                             shift_pressed = True

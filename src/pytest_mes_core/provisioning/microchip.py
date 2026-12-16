@@ -67,6 +67,8 @@ class MicrochipIpeProvisioner(BaseProvisioner):
                 logger.critical('icsp_fatal_flash_verify_failed_bad_sector_or_noisy_clock_line_trace_log_path', log_path=log_path)
                 raise ImageVerificationError('ICSP readback verification failed.')
 
+            # TODO: bare 'protected' also matches benign IPECMD log lines and fails a good flash; match the exact IPECMD
+            # code-protect error text and only when the exit code is non-zero.
             if 'protected' in stdout_lower or 'code protect' in stdout_lower:
                 log_path = self._safe_export_log(process, artifact_dir)
                 logger.critical('icsp_fatal_silicon_is_read_write_protected_trace_saved_to_log_path', log_path=log_path)

@@ -247,11 +247,14 @@ class StationManager:
                     pass
 
     def _init_psu(self, config) -> Any:
-        """Initialize power supply from config.psu_hardware."""
-        try:
-            if not config.psu_hardware or not config.psu_hardware.enabled:
-                return None
+        """Initialize power supply from config.psu_hardware.
 
+        Raises if a required PSU fails, so connect() reports it instead of a station without power control.
+        """
+        if not config.psu_hardware or not config.psu_hardware.enabled:
+            return None
+        psu: Any = None
+        try:
             if config.psu_hardware.vendor == "fnirsi":
                 from pytest_mes_core.instruments.fnirsi_dps150 import DPS150
 
@@ -282,6 +285,13 @@ class StationManager:
                     psu.default_current = config.psu_hardware.default_current
                 return psu
         except Exception as e:
+            if psu is not None and hasattr(psu, "close"):
+                try:
+                    psu.close()
+                except Exception:
+                    pass
+            if getattr(config.psu_hardware, "required", True):
+                raise
             logger.warning("PSU initialization failed", error=str(e))
             return None
 

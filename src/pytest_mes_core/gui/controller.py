@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import signal
 import sys
 from typing import Any, Optional
@@ -115,21 +116,35 @@ class MesTestController:
         if not proc or not proc.stdout:
             return
 
+        pending = b''
         while True:
-            line = await proc.stdout.readline()
-            if not line:
+            # Fixed-size reads: readline() raises on lines > 64 KiB ('\r'-only progress bars from uuu/bmaptool),
+            # which killed this task and left the child blocked on a full pipe.
+            chunk = await proc.stdout.read(4096)
+            if not chunk:
                 break
+            *lines, pending = re.split(rb'\r\n|\r|\n', pending + chunk)
+            if len(pending) > 65536:
+                lines.append(pending)
+                pending = b''
+            for line in lines:
+                self._publish(line)
+        if pending:
+            self._publish(pending)
 
-            line_str = line.decode('utf-8', errors='replace').rstrip()
-            for queue in list(self.log_subscribers):
+    def _publish(self, line: bytes) -> None:
+        line_str = line.decode('utf-8', errors='replace').rstrip()
+        if not line_str:
+            return
+        for queue in list(self.log_subscribers):
+            try:
+                queue.put_nowait(line_str)
+            except asyncio.QueueFull:
                 try:
+                    queue.get_nowait()
                     queue.put_nowait(line_str)
-                except asyncio.QueueFull:
-                    try:
-                        queue.get_nowait()
-                        queue.put_nowait(line_str)
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
 
     async def _wait_for_process(self):
         proc = self.process

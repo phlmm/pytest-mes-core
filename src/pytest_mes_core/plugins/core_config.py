@@ -313,6 +313,8 @@ def pytest_configure(config: pytest.Config) -> None:
             raise
         except Exception as e:
             logger.critical('fatal_failed_to_load_hardware_bom_e', e=e)
+            # Continuing would run hardware tests with no telemetry sink or station context.
+            pytest.exit(f'[CONFIG FATAL] Station setup failed: {e}', returncode=2)
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """

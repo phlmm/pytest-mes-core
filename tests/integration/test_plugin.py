@@ -537,3 +537,21 @@ def test_should_never_run():
     result.stdout.no_fnmatch_line("*1 passed*")
     combined = str(result.stdout) + str(result.stderr)
     assert "E-Stop safety watchdog failed to arm" in combined
+
+
+def test_plugin_exits_when_station_setup_fails(pytester):
+    """A setup error in pytest_configure must abort the session, not run hardware tests without telemetry."""
+    _inject_pythonpath()
+    toml_path = pytester.makefile(".toml", MINIMAL_TOML)
+    pytester.makeconftest("""
+import pytest_mes_core.plugins.core_config as core_config
+
+def _boom(**kwargs):
+    raise RuntimeError("station context exploded")
+
+core_config.StationContext = _boom
+""")
+    pytester.makepyfile("def test_never_runs(): pass")
+    result = pytester.runpytest_subprocess("-p", "mes_core", "--operator-id=OP", f"--env-config={toml_path}")
+    assert result.ret == 2
+    assert "CONFIG FATAL] Station setup failed: station context exploded" in result.stdout.str() + result.stderr.str()
