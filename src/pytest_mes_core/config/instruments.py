@@ -141,13 +141,27 @@ class TeziProvisioningConfig(BaseHardwareConfig):
         return self.validate_crypto_requirements()
 
 class MicrochipIcpConfig(BaseHardwareConfig):
+    flasher: Literal["ipecmd", "pk2cmd"] = Field(default="ipecmd")
     ipecmd_path: str = Field(default="/opt/microchip/mplabx/v6.15/mplab_platform/mplab_ipe/ipecmd.jar")
+    pk2cmd_path: str = Field(default="pk2cmd")
     device: str
     tool_serial: str
     firmware_path: str
     flash_timeout_s: int = Field(default=45, gt=0)
     mutex_timeout_s: float = Field(default=60.0)
     extra_flags: List[str] = Field(default_factory=lambda: ["-W3.3"])
+
+    @model_validator(mode="after")
+    def _check_pk2cmd_flags(self) -> "MicrochipIcpConfig":
+        if self.flasher != "pk2cmd":
+            return self
+        if "extra_flags" not in self.model_fields_set:
+            self.extra_flags = ["-A3.3"]
+        # IPECMD -W<volts> powers the target; pk2cmd -W means "externally powered" and would leave it unpowered.
+        bad = [f for f in self.extra_flags if re.match(r"-(W\d|TP)", f, re.IGNORECASE)]
+        if bad:
+            raise ValueError(f"IPECMD-only flags {bad} are invalid for pk2cmd; use -A<volts> to power the target.")
+        return self
 
 class BootProfilerConfig(BaseHardwareConfig):
     port: str

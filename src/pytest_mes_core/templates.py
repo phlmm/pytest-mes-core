@@ -80,6 +80,7 @@ firmware_path = "/opt/mes/firmware/main_copro_v1.0.bin"
 [microchip_targets.optional_power_sequencer]
 enabled = true
 required = false   # If PICkit is broken, log warning, but keep testing the main MCU
+# flasher = "pk2cmd"  # default "ipecmd"; pk2cmd (PKM fork) drives PICkit 2/3 clones, set pk2cmd_path and extra_flags = ["-A3.3"]
 device = "PIC18F45K22"
 tool_serial = "BUR221234567"
 firmware_path = "/opt/mes/firmware/pwr_seq_v1.2.hex"

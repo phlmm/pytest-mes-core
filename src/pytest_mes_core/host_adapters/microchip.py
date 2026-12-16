@@ -13,7 +13,8 @@ MICROCHIP_USB_VID = '04d8'
 KNOWN_PROBES = {
     '9012': 'PK4',   # MPLAB PICkit 4
     '9018': 'PK5',   # MPLAB PICkit 5
-    '9009': 'PK3',   # MPLAB PICkit 3
+    '900a': 'PK3',   # MPLAB PICkit 3 (and PICkit 3.5 clones)
+    '9009': 'ICD3',  # MPLAB ICD 3
     '9014': 'ICD4',  # MPLAB ICD 4
     '9015': 'ICD5',  # MPLAB ICD 5
     '9010': 'SNAP',  # MPLAB Snap

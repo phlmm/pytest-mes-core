@@ -19,6 +19,7 @@ from .bootstrap import HardwareBootstrapper
 from .jtag import OpenOcdRpcProvisioner
 from .mcu_flasher import McuProvisioner
 from .microchip import MicrochipIpeProvisioner
+from .pk2cmd import Pk2cmdProvisioner
 
 # Cryptography
 from .pki import PkiPairingValidator, PkiProvisioner
@@ -44,6 +45,7 @@ __all__ = [
     # Flashing Tools
     "OpenOcdRpcProvisioner",
     "MicrochipIpeProvisioner",
+    "Pk2cmdProvisioner",
     "UuuTeziProvisioner",
     "BmapBlockDeviceProvisioner",
     "McuProvisioner",

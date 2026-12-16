@@ -13,7 +13,7 @@ src/pytest_mes_core/
   config/          Pydantic v2 BOM schemas (StationEnvironment, extra="forbid")
   transports/      Synchronous DUT links: SSH, Serial/UART, Failover, MQTT, UDP, SWD, MockTransport
   protocols/       Target validators (Ethernet, CAN, I2C, SPI, GPIO, eFuse, MMIO, RAM, Storage, U-Boot, SWUpdate, RPC)
-  provisioning/    Silicon flashing (uuu/TI DFU + TEZI, bmaptool, probe-rs/pyOCD/OpenOCD, IPECMD, PKI, secure HTTP fetch)
+  provisioning/    Silicon flashing (uuu/TI DFU + TEZI, bmaptool, probe-rs/pyOCD/OpenOCD, IPECMD or pk2cmd (`flasher` key in `[microchip_targets.<key>]`), PKI, secure HTTP fetch)
   host_adapters/   Host USB/GPIO adapters (HID barcode scanner, SD-Mux, E-Stop GPIO, CAN, RS485, OpenOCD, Renode, fcntl mutex)
   instruments/     Lab power supplies (FNIRSI DPS-150, SCPI Rigol/Keysight, virtual Renode PSU, live sweeper, SNTP, MQTT bearer ctrl)
   telemetry/       Result sinks (JSONL stream, Developer Markdown, Operator TXT receipt, HTML report hooks, profiler, JTAG dump)
