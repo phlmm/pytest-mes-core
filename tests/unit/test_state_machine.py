@@ -5,6 +5,14 @@ import pytest
 from pytest_mes_core.state_machine import BootStrategy, DutState, EmbeddedLinuxStateMachine, KernelPanicError
 
 
+@pytest.fixture(autouse=True)
+def _no_real_ssh_probe(monkeypatch):
+    """The FSM probe dials ssh_mock.ip_address:port for real; a parallel docker sshd on 127.0.0.1:2222 must not answer."""
+    def refuse(*_args, **_kwargs):
+        raise ConnectionRefusedError
+    monkeypatch.setattr("pytest_mes_core.state_machine.socket.create_connection", refuse)
+
+
 def _pin_cfg_defaults(mock_cfg: MagicMock) -> None:
     """Pin the six Fix-6 StateMachineConfig fields to their real default values.
 
