@@ -53,19 +53,23 @@ def hardware_mutex(resource_name: str, timeout_s: float=60.0) -> Iterator[None]:
         return
     safe_name = re.sub(r'[^A-Za-z0-9._-]', '_', resource_name)
     lock_dir = os.path.join(tempfile.gettempdir(), 'mes_locks')
+    lock_file = os.path.join(lock_dir, f'mes_hw_{safe_name}.lock')
+    # Every user (operator, sudo pytest, MCP server) must lock the SAME file, so never fall back to a private one.
     try:
         os.makedirs(lock_dir, mode=0o777, exist_ok=True)
         try:
-            os.chmod(lock_dir, 0o777)
+            os.chmod(lock_dir, 0o1777)  # sticky: other users cannot delete a held lock file
         except OSError:
             pass
-        lock_file = os.path.join(lock_dir, f'mes_hw_{safe_name}.lock')
         fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o666)
-    except PermissionError:
-        fallback_dir = os.path.join(tempfile.gettempdir(), f'mes_locks_{os.getuid()}')
-        os.makedirs(fallback_dir, mode=0o700, exist_ok=True)
-        lock_file = os.path.join(fallback_dir, f'mes_hw_{safe_name}.lock')
-        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+    except PermissionError as e:
+        err_msg = f'Cannot open shared hardware lock {lock_file} ({e}). Run: chmod 666 {lock_file}'
+        logger.critical('fatal_err_msg', err_msg=err_msg)
+        raise HostAdapterError(err_msg) from e
+    try:
+        os.fchmod(fd, 0o666)  # the umask strips group/other write at creation
+    except OSError:
+        pass
     logger.debug('attempting_to_acquire_os_lock_on_lock_file', lock_file=lock_file)
     t0 = time.perf_counter()
     waiting_logged = False

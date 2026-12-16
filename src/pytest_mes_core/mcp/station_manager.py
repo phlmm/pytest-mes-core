@@ -317,9 +317,13 @@ class StationManager:
                 if mux is not None and id(mux) not in mux_seen:
                     mux_seen.add(id(mux))
                     try:
-                        mux._set_mux_state("dut")
-                    except Exception:
-                        pass
+                        from pytest_mes_core.host_adapters.mutex import hardware_mutex
+
+                        # Same lock as HostUsbSdMuxAdapter.__enter__: wait out any pytest image write first.
+                        with hardware_mutex(f"sdmux_{mux.cfg.serial_id}", timeout_s=mux.mutex_timeout_s):
+                            mux._set_mux_state("dut")
+                    except Exception as e:
+                        logger.warning("sd_mux_restore_to_dut_failed", error=str(e))
 
             swd = station.get("swd")
             if swd is not None and hasattr(swd, "disconnect"):

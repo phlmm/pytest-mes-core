@@ -882,8 +882,12 @@ def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") 
         if mux_key == "factory_media" and not station.get("sd_mux"):
             station["sd_mux"] = sd_mux
 
+    from pytest_mes_core.host_adapters.mutex import hardware_mutex
+
     try:
-        sd_mux._set_mux_state(mode)
+        # Same lock as HostUsbSdMuxAdapter.__enter__, so this never flips the card during a pytest image write.
+        with hardware_mutex(f"sdmux_{sd_mux.cfg.serial_id}", timeout_s=sd_mux.mutex_timeout_s):
+            sd_mux._set_mux_state(mode)
         return {"status": "ok", "mode": mode, "device": sd_mux.device_path}
     except Exception as e:
         return {"error": str(e)}

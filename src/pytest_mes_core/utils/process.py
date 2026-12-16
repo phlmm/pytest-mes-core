@@ -1,6 +1,7 @@
 import codecs
 import logging
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -13,6 +14,15 @@ class ProcessExecutionError(Exception):
 
 class ProcessTimeoutError(ProcessExecutionError):
     pass
+
+
+def _kill_tree(proc: 'subprocess.Popen[bytes]') -> None:
+    """Kills the child's whole session: wrapper scripts (e.g. ipecmd.sh) leave the real tool (JVM) as a grandchild."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
+    proc.wait()
 
 class LiveProcess:
     """
@@ -82,6 +92,7 @@ class LiveProcess:
                 stderr=subprocess.STDOUT,
                 text=False,
                 bufsize=0,
+                start_new_session=True,
             )
             assert proc.stdout is not None
             fd = proc.stdout.fileno()
@@ -105,14 +116,12 @@ class LiveProcess:
         except subprocess.TimeoutExpired:
             self.logger.critical(f'\n[OS] FATAL: Process hung for >{self.timeout_s}s! Executing hard kill.')
             if proc is not None:
-                proc.kill()
-                proc.wait()
+                _kill_tree(proc)
             self.returncode = -1
             raise ProcessTimeoutError(f'Command timed out: {self.cmd_str}')
         except KeyboardInterrupt:
             if proc is not None:
-                proc.kill()
-                proc.wait()
+                _kill_tree(proc)
             self.returncode = -1
             raise
         except Exception as e:
@@ -122,8 +131,7 @@ class LiveProcess:
         finally:
             if proc is not None:
                 if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
+                    _kill_tree(proc)
                 if proc.stdout is not None:
                     try:
                         proc.stdout.close()
