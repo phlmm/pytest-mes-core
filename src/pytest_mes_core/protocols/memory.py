@@ -1,4 +1,4 @@
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import structlog
 
@@ -23,13 +23,54 @@ class NativeMemoryValidator:
             device_path: The /dev path of the block device to test.
             total_size_bytes: The total size of the block device in bytes.
             restore_backup: Whether to backup the original contents and restore them
-                after the test.
+                after the test. A restore that fails or does not read back identical
+                fails the result, because the device then holds test data.
 
         Returns:
             ValidatorResult: Pass/fail outcome based on a bit-level comparison.
         """
+        state: Dict[str, bool] = {'backup_created': False}
+        restore_err: Optional[str] = None
+        try:
+            result = NativeMemoryValidator._pattern_test(dut, device_path, total_size_bytes, restore_backup, state)
+        finally:
+            restore_err = NativeMemoryValidator._restore_and_cleanup(
+                dut, device_path, total_size_bytes, restore_backup and state['backup_created'])
+        if restore_err:
+            before = result.error_msg or 'pattern test passed'
+            return ValidatorResult(passed=False, metrics=result.metrics, context=result.context,
+                                   error_msg=f'{restore_err} ({before}).')
+        return result
+
+    @staticmethod
+    def _restore_and_cleanup(dut: DutTransport, device_path: str, total_size_bytes: int, restore: bool) -> Optional[str]:
+        """Writes the RAM backup back, verifies it, and removes temp files. Returns an error text on failure."""
+        error: Optional[str] = None
+        if not dut.is_connected:
+            return f'Transport lost before restoring {device_path}: original data was NOT restored' if restore else None
+        if restore:
+            logger.info('test_complete_restoring_original_data_back_to_device_path', device_path=device_path)
+            restore_cmd = (f"sh -c 'cat /tmp/original_backup.bin > {device_path} && sync && "
+                           f"dd if={device_path} of=/tmp/restore_check.bin bs=1 count={total_size_bytes} 2>/dev/null && "
+                           f"cmp -s /tmp/original_backup.bin /tmp/restore_check.bin'")
+            try:
+                res_restore = dut.safe_run(restore_cmd, timeout_s=30.0)
+                if not res_restore.ok:
+                    error = f'Restore of original data to {device_path} failed or did not read back identical'
+            except Exception as e:
+                error = f'Transport failed while restoring {device_path}: {e}'
+            if error:
+                logger.critical('catastrophic_failure_could_not_restore_backup_to_device_path', device_path=device_path, error=error)
+        logger.debug('[Memory] ZERO-LEAKAGE: Cleaning up temporary payloads from DUT RAM...')
+        try:
+            dut.safe_run('rm -f /tmp/test_payload.bin /tmp/readback.bin /tmp/original_backup.bin /tmp/restore_check.bin', timeout_s=5.0)
+        except Exception:
+            pass
+        return error
+
+    @staticmethod
+    def _pattern_test(dut: DutTransport, device_path: str, total_size_bytes: int, restore_backup: bool, state: Dict[str, bool]) -> ValidatorResult:
         context_data: Dict[str, Any] = {'device_path': device_path, 'total_size_bytes': total_size_bytes}
-        backup_created = False
         logger.info('starting_native_posix_verification_on_device_path_total_size_bytes_bytes', device_path=device_path, total_size_bytes=total_size_bytes)
         if restore_backup:
             logger.info('[Memory] Non-destructive mode enabled. Original data will be backed up.')
@@ -43,7 +84,7 @@ class NativeMemoryValidator:
                 res_backup = dut.safe_run(backup_cmd, timeout_s=15.0)
                 if not res_backup.ok:
                     return ValidatorResult(passed=False, error_msg=f'Backup failed. Refusing to start destructive test: {res_backup.stderr.strip()}', context=context_data)
-                backup_created = True
+                state['backup_created'] = True
             logger.debug('[Memory] Generating random test payload...')
             dut.safe_run(f'dd if=/dev/urandom of=/tmp/test_payload.bin bs=1 count={total_size_bytes} 2>/dev/null', timeout_s=5.0)
             logger.debug('streaming_total_size_bytes_bytes_to_silicon_via_vfs', total_size_bytes=total_size_bytes)
@@ -78,28 +119,6 @@ class NativeMemoryValidator:
         except TransportConnectionError as e:
             logger.critical('fatal_transport_dropped_brownout_e', e=e)
             return ValidatorResult(passed=False, error_msg=f'Transport pipe shattered: {e}', context=context_data)
-        finally:
-            if dut.is_connected:
-                if restore_backup and backup_created:
-                    logger.info('test_complete_restoring_original_data_back_to_device_path', device_path=device_path)
-                    restore_cmd = f"sh -c 'cat /tmp/original_backup.bin > {device_path} && sync'"
-                    try:
-                        res_restore = dut.safe_run(restore_cmd, timeout_s=15.0)
-                        if not res_restore.ok:
-                            logger.critical('=' * 60)
-                            logger.critical('catastrophic_failure_could_not_restore_backup_to_device_path', device_path=device_path)
-                            logger.critical('error_val', val=res_restore.stderr.strip())
-                            logger.critical('=' * 60)
-                    except Exception as e:
-                        logger.critical('=' * 60)
-                        logger.critical('catastrophic_failure_transport_crashed_during_restore_to_device_path', device_path=device_path)
-                        logger.critical('exception_e', e=e)
-                        logger.critical('=' * 60)
-                logger.debug('[Memory] ZERO-LEAKAGE: Cleaning up temporary payloads from DUT RAM...')
-                try:
-                    dut.safe_run('rm -f /tmp/test_payload.bin /tmp/readback.bin /tmp/original_backup.bin', timeout_s=5.0)
-                except Exception:
-                    pass
 
 
 class RamValidator:

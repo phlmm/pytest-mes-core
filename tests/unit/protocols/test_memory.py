@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock
 
+import pytest
+
 from pytest_mes_core.protocols.memory import RamValidator
 from pytest_mes_core.transports import CommandResult, TransportTimeoutError
 
@@ -138,4 +140,22 @@ def test_native_memory_validator_with_backup_and_restore():
     res = NativeMemoryValidator.verify_full_capacity(mock_dut, '/dev/mmcblk0', 1024, restore_backup=True)
     assert res.passed
     mock_dut.safe_run.assert_any_call('dd if=/dev/mmcblk0 of=/tmp/original_backup.bin bs=1 count=1024 2>/dev/null', timeout_s=15.0)
-    mock_dut.safe_run.assert_any_call("sh -c 'cat /tmp/original_backup.bin > /dev/mmcblk0 && sync'", timeout_s=15.0)
+    restore_cmds = [c.args[0] for c in mock_dut.safe_run.call_args_list if 'cat /tmp/original_backup.bin > /dev/mmcblk0' in c.args[0]]
+    assert len(restore_cmds) == 1 and 'cmp -s /tmp/original_backup.bin /tmp/restore_check.bin' in restore_cmds[0]
+
+
+@pytest.mark.parametrize('restore_ok, connected', [(False, True), (True, False)])
+def test_native_memory_validator_fails_when_original_data_is_not_restored(restore_ok, connected):
+    """A pattern test that passed must still fail when the device is left holding test data."""
+    from pytest_mes_core.protocols.memory import NativeMemoryValidator
+    mock_dut = MagicMock()
+
+    def safe_run_side_effect(cmd, *args, **kwargs):
+        if 'original_backup.bin >' in cmd:
+            return CommandResult(command=cmd, ok=restore_ok, exited=0 if restore_ok else 1, stdout='', stderr='', duration_s=0.1)
+        return CommandResult(command=cmd, ok=True, exited=0, stdout='', stderr='', duration_s=0.1)
+    mock_dut.safe_run.side_effect = safe_run_side_effect
+    mock_dut.is_connected = connected
+    res = NativeMemoryValidator.verify_full_capacity(mock_dut, '/dev/mtdblock0', 1024, restore_backup=True)
+    assert not res.passed
+    assert 'pattern test passed' in res.error_msg

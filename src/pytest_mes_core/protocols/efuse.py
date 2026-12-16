@@ -96,6 +96,7 @@ class NvmemEfuseValidator:
             return ValidatorResult(passed=False, error_msg=err_msg, context=context_data)
         logger.debug('formatting_num_bytes_byte_payload_for_base64_posix_injection', num_bytes=num_bytes)
         b64_payload = base64.b64encode(payload_bytes).decode('utf-8')
+        # TODO: EVSE images have no coreutils base64 (only vim-xxd/openssl); decode with xxd -r -p before using this on them.
         burn_cmd = f"echo '{b64_payload}' | base64 -d | dd of={cfg.nvmem_path} bs=1 seek={offset_dec} count={num_bytes} conv=notrunc"
         logger.debug('[eFuse] Executing kernel NVMem write...')
         t0 = time.perf_counter()

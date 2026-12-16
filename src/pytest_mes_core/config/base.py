@@ -33,6 +33,7 @@ class GitAuthConfig(BaseModel):
     token: Optional[SecretStr] = Field(default=None, description="Git Bearer Token or Password")
     client_cert: Optional[str] = Field(default=None, description="Path to mutual TLS client certificate")
     client_key: Optional[str] = Field(default=None, description="Path to mutual TLS private key")
+    ca_cert: Optional[str] = Field(default=None, description="PEM file to trust for the server (e.g. its self-signed cert); relative to the station TOML")
     ignore_ssl: bool = Field(default=False, description="Disable SSL certificate verification")
 
     def get_token(self) -> Optional[str]:
@@ -56,6 +57,8 @@ class StateMachineConfig(BaseHardwareConfig):
     immutable_rootfs: bool = Field(default=False)
 
     cold_boot_timeout_s: float = Field(default=60.0)
+    boot_time_limit_s: Optional[float] = Field(default=None, gt=0, description="Pass limit for power-on to OS shell; None = no limit.")
+    max_inrush_current_a: Optional[float] = Field(default=None, gt=0, description="Pass limit for the peak current captured at power-on; None = no limit.")
     autoboot_enabled: bool = Field(default=True)
     target_voltage: float = Field(default=5.0)
 

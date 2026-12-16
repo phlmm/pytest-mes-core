@@ -3,7 +3,10 @@ import os
 import re
 import signal
 import sys
+import tempfile
 from typing import Any, Optional
+
+from pytest_mes_core.utils.operator_prompt import PROMPT_DIR_ENV
 
 
 class MesTestController:
@@ -12,6 +15,7 @@ class MesTestController:
     _instance: Optional['MesTestController'] = None
     process: Optional[asyncio.subprocess.Process]
     is_running: bool
+    prompt_dir: Optional[str]
     log_subscribers: list[asyncio.Queue[str]]
     _stdout_task: Optional[asyncio.Task[Any]]
     _wait_task: Optional[asyncio.Task[Any]]
@@ -23,6 +27,7 @@ class MesTestController:
             cls._instance = super(MesTestController, cls).__new__(cls)
             cls._instance.process = None
             cls._instance.is_running = False
+            cls._instance.prompt_dir = None
             cls._instance.log_subscribers = []
             cls._instance._stdout_task = None
             cls._instance._wait_task = None
@@ -63,10 +68,12 @@ class MesTestController:
             if extra_args:
                 cmd.extend(extra_args)
 
-            sub_env = None
+            sub_env = os.environ.copy()
             if extra_env:
-                sub_env = os.environ.copy()
                 sub_env.update(extra_env)
+            # Operator questions from tests (e.g. LED visual checks) are answered through files in this dir.
+            self.prompt_dir = tempfile.mkdtemp(prefix="mes_prompt_")
+            sub_env[PROMPT_DIR_ENV] = self.prompt_dir
 
             try:
                 self.process = await asyncio.create_subprocess_exec(

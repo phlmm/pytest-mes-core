@@ -76,7 +76,7 @@ Available CLI options (`src/pytest_mes_core/plugins/core_config.py`):
 `StationEnvironment` (`src/pytest_mes_core/config/station.py`) rejects unknown keys (`extra="forbid"`). Key sections:
 - `[station_meta]`: `facility`, `jig_id`, `environment`
 - `[telemetry]`: `enabled`, `exporter_type`, `log_directory`
-- `[state_machine]`: `enabled`, `bootloader_prompt`, `os_login_prompt`, `os_shell_prompt`, `os_user`, `os_password`, `cold_boot_timeout_s`, `autoboot_enabled`, `target_voltage`, `gpio_reset_pin`, `gpio_recovery_pin`, `boot_straps_gpio_map`, `storage_data_encrypted`
+- `[state_machine]`: `enabled`, `bootloader_prompt`, `os_login_prompt`, `os_shell_prompt`, `os_user`, `os_password`, `cold_boot_timeout_s`, `boot_time_limit_s`, `max_inrush_current_a`, `autoboot_enabled`, `target_voltage`, `gpio_reset_pin`, `gpio_recovery_pin`, `boot_straps_gpio_map`, `storage_data_encrypted`
 - `[psu_hardware]`: `enabled`, `vendor` (`"fnirsi"`, `"rigol"`, `"keysight"`), `serial_port` / `visa_resource`, `default_voltage`, `default_current`
 - `[host_serial.<key>]`: `port`, `baudrate`, `timeout_s`, `os_shell_prompt`
 - `[ssh_targets.<key>]`: `ip_address`, `user`, `password` / `identity_file`, `port`
@@ -110,7 +110,7 @@ Available CLI options (`src/pytest_mes_core/plugins/core_config.py`):
 ### Lifecycle, Failover, and Target Portability Rules
 - **Pytest 9 Fixture Teardown Rule**: Never call `request.getfixturevalue("dut_manifest")` inside a fixture `finally:` teardown block when that fixture did not run during setup. Pytest 9 raises `AssertionError` while unwinding dynamically added function-scoped fixtures during teardown. Declare `dut_transport`, `dut_state_machine`, `dut_manifest_scraper`, and `telemetry_sink` upfront in the fixture signature, and call `ensure_dut_manifest_cached(...)` directly.
 - **Context Validators and Failover Promotion**: Register OS checks with `dut_state_machine.register_context_validator(fn)`. Raising `StateMachineError` aborts `boot_to_os()`. After `boot_to_os()` connects primary SSH, `orchestrator.py` calls `_promote_failover_if_primary_ready(config)` to clear `FailoverTransport.is_failed_over` before test bodies run.
-- **Embedded Target Portability**: Minimal Yocto or BusyBox images often omit `findmnt`, `dmsetup`, and `python3`. Inspect `/proc/mounts` instead of running `findmnt`, check `/sys/block/dm-*/dm/uuid` and `/sys/block/dm-*/dm/name` before `dmsetup`, and write target files atomically with chunked `printf`, `base64 -d`, `mv`, and `sync`.
+- **Embedded Target Portability**: Minimal Yocto or BusyBox images often omit `findmnt`, `dmsetup`, `python3`, and coreutils `base64`. Inspect `/proc/mounts` instead of running `findmnt`, check `/sys/block/dm-*/dm/uuid` and `/sys/block/dm-*/dm/name` before `dmsetup`, and write target files atomically with chunked hex `printf`, `xxd -r -p`, `mv`, and `sync`.
 - **Project Specifics**: See `projects/evse-board-pytest/AGENTS.md` for EVSE carrier board SoM profiles, `libevse_nvmem` (`evse-nvmem-tool`), and calibration rules.
 - **Typing and Structured Logging**: Enforce `mypy --strict` across `src/`; model transports with structural `Protocol` classes (`DutTransport`) rather than base-class inheritance, and emit logs through `structlog` (`mes_core.*` logger names).
 - **UART Event Stream Fallthrough**: `UartEventStream` yields an `IdleTick` event after ~1 s of RX silence. Consumer loops matching events with `isinstance` chains must let unknown event types fall through without error.

@@ -555,3 +555,20 @@ core_config.StationContext = _boom
     result = pytester.runpytest_subprocess("-p", "mes_core", "--operator-id=OP", f"--env-config={toml_path}")
     assert result.ret == 2
     assert "CONFIG FATAL] Station setup failed: station context exploded" in result.stdout.str() + result.stderr.str()
+
+
+@pytest.mark.parametrize("body, args", [
+    ("import pytest\ndef test_ok(): pass\ndef test_skip(): pytest.skip('no adapter')", []),
+    ("def test_ok(): pass\ndef test_other(): pass", ["-k", "test_ok"]),
+], ids=["skipped", "deselected"])
+def test_partial_or_skipped_run_does_not_certify_board(pytester, body, args):
+    """Only a full, skip-free run may produce a PASS receipt."""
+    _inject_pythonpath()
+    toml_path = pytester.makefile(".toml", MINIMAL_TOML)
+    pytester.makepyfile(body)
+    result = pytester.runpytest_subprocess("-p", "mes_core", "--operator-id=OP", f"--env-config={toml_path}", *args)
+    assert result.ret == 0
+    out = result.stdout.str() + result.stderr.str()
+    assert "session_incomplete_not_certified" in out
+    reports = [r.name for r in Path(pytester.path).rglob("html_reports/*/*.html")]
+    assert reports and all(name.startswith("FAIL_") for name in reports), reports

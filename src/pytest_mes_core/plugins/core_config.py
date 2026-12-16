@@ -378,6 +378,22 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         )
 
 
+def session_incomplete_reasons(config: pytest.Config) -> list[str]:
+    """Reasons a green run still must not certify the board: skips, deselection, or project-flagged gaps.
+
+    Projects append to `config._mes_incomplete_reasons` (e.g. test modules missing from the selection).
+    """
+    reasons = list(getattr(config, '_mes_incomplete_reasons', []) or [])
+    reporter = config.pluginmanager.get_plugin('terminalreporter')
+    stats = getattr(reporter, 'stats', {}) if reporter else {}
+    skipped = [r for r in stats.get('skipped', []) if getattr(r, 'when', 'call') in ('setup', 'call')]
+    if skipped:
+        reasons.append(f'{len(skipped)} test(s) skipped')
+    if stats.get('deselected'):
+        reasons.append(f"{len(stats['deselected'])} test(s) deselected")
+    return reasons
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """
@@ -390,6 +406,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """
     config = session.config
     setattr(config, '_mes_exitstatus', int(exitstatus))
+    setattr(config, '_mes_incomplete_reasons', session_incomplete_reasons(config))
     telemetry_sink = getattr(config, '_mes_telemetry_sink', None)
     if not telemetry_sink or not telemetry_sink.context:
         return
@@ -470,7 +487,10 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         exitstatus = getattr(config, '_mes_exitstatus', None)
         tests_collected = getattr(sess, 'testscollected', 0) if sess else 0
         tests_failed = bool(getattr(sess, 'testsfailed', False)) if sess else False
-        session_passed = (exitstatus == 0) and (tests_collected > 0) and (not tests_failed)
+        incomplete = getattr(config, '_mes_incomplete_reasons', [])
+        session_passed = (exitstatus == 0) and (tests_collected > 0) and (not tests_failed) and not incomplete
+        if incomplete and exitstatus == 0:
+            logger.critical('session_incomplete_not_certified', reasons=incomplete)
         try:
             telemetry_sink.end_session(session_passed=session_passed)
         except Exception as e:

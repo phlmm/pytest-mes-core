@@ -67,6 +67,7 @@ class PkiProvisioner:
                     logger.critical('fatal_err_msg', err_msg=err_msg)
                     raise ProvisioningError(err_msg)
                 time.sleep(0.05)
+            # TODO: EVSE images have no coreutils base64 (only vim-xxd/openssl); fall back to xxd -r -p there.
             res_decode = transport.safe_run(f'(umask 077 && base64 -d {q_temp} > {q_dest})')
             if res_decode.exited != 0:
                 err_msg = f'Failed to decode base64 payload on DUT: {res_decode.stderr.strip()}'

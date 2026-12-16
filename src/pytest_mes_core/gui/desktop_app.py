@@ -1,10 +1,12 @@
 import asyncio
 import queue
 import threading
+from tkinter import messagebox
 
 import customtkinter as ctk
 
 from pytest_mes_core.gui.controller import MesTestController
+from pytest_mes_core.utils.operator_prompt import parse_prompt_line, write_answer
 
 # Enforce dark mode for industrial look
 ctk.set_appearance_mode("Dark")
@@ -87,6 +89,11 @@ class MesDesktopApp(ctk.CTk):
             line = self.log_queue.get_nowait()
             self.textbox.insert("end", line + "\n")
             self.textbox.see("end")
+            prompt = parse_prompt_line(line)
+            prompt_dir = getattr(self.controller, "prompt_dir", None)
+            if prompt and prompt_dir:
+                answer = messagebox.askyesno("Operator check", prompt[1].removesuffix(" [y/N]"), parent=self)
+                write_answer(prompt_dir, prompt[0], "y" if answer else "n")
 
         if self.controller.is_running:
             self._starting = False
