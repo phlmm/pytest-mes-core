@@ -232,7 +232,8 @@ def test_config_models_and_pickit_auto_without_probe() -> None:
             HostPickitAdapter(tool_serial="auto", auto_detect=True)
 
 
-def test_mcp_board_run_nonzero_kernel_dmesg_regex_and_disconnect_sd_mux() -> None:
+def test_mcp_board_run_nonzero_kernel_dmesg_regex_and_disconnect_sd_mux(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))  # SD-Mux hardware lock files stay out of /tmp/mes_locks
     manager._stations.clear()
     try:
         mock_t = MagicMock()

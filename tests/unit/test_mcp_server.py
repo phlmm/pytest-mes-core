@@ -419,7 +419,8 @@ def test_server_resources():
     assert state_data["state"] == "ENERGIZED"
 
 
-def test_server_sd_mux_and_flash_tezi(monkeypatch):
+def test_server_sd_mux_and_flash_tezi(monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))  # SD-Mux hardware lock files stay out of /tmp/mes_locks
     from pytest_mes_core.mcp.server import flash_tezi, sd_mux_set_mode
 
     mock_mux = MagicMock()
