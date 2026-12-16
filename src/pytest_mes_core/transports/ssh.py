@@ -1,5 +1,6 @@
 import logging
 import socket
+import threading
 import time
 from typing import Any, Dict
 
@@ -29,6 +30,7 @@ class EphemeralSSHClient:
     def __init__(self, cfg: SshTargetConfig):
         self.cfg = cfg
         self.ip_address = cfg.ip_address
+        self._io_lock = threading.RLock()
         self.conn = self._build_connection(cfg)
 
     def _build_connection(self, cfg: SshTargetConfig) -> Connection:
@@ -50,20 +52,21 @@ class EphemeralSSHClient:
 
     @property
     def is_connected(self) -> bool:
-        """Required by DutTransport Contract."""
+        """Required by DutTransport Contract. Lock-free: panic failover must not wait behind a hung command."""
         return self.conn is not None and self.conn.is_connected
 
     def _close_half_open_client(self) -> None:
         """Close Paramiko's underlying Transport/socket when Fabric left self.conn.transport=None."""
-        if self.conn is None:
-            return
-        client = getattr(self.conn, 'client', None)
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
-        self.conn.transport = None
+        with self._io_lock:
+            if self.conn is None:
+                return
+            client = getattr(self.conn, 'client', None)
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+            self.conn.transport = None
 
     @retry(stop=stop_after_attempt(10), wait=wait_fixed(2.0), reraise=True, before_sleep=before_sleep_log(logger, logging.DEBUG))
     def connect(self) -> None:
@@ -71,30 +74,32 @@ class EphemeralSSHClient:
         Actively polls the DUT until the OpenSSH daemon binds and accepts authentication.
         Raises TransportConnectionError if the boot window expires.
         """
-        if self.is_connected:
-            return
-        logger.debug('polling_ip_address_port_for_openssh_daemon', ip_address=self.ip_address, port=self.cfg.port)
-        try:
-            # Clear cached host keys so reflashing or swapping DUTs on the same IP does not trigger BadHostKeyException.
-            client = getattr(self.conn, 'client', None)
-            if client is not None:
-                client.get_host_keys().clear()
-            self.conn.open()
-            logger.info('successfully_authenticated_with_ip_address_as_user', ip_address=self.ip_address, user=self.cfg.user)
-        except Exception as e:
-            self._close_half_open_client()
-            logger.debug('connection_refused_auth_failed_retrying_e', e=e)
-            raise TransportConnectionError(f'Failed to connect to OpenSSH daemon: {e}')
+        with self._io_lock:
+            if self.is_connected:
+                return
+            logger.debug('polling_ip_address_port_for_openssh_daemon', ip_address=self.ip_address, port=self.cfg.port)
+            try:
+                # Clear cached host keys so reflashing or swapping DUTs on the same IP does not trigger BadHostKeyException.
+                client = getattr(self.conn, 'client', None)
+                if client is not None:
+                    client.get_host_keys().clear()
+                self.conn.open()
+                logger.info('successfully_authenticated_with_ip_address_as_user', ip_address=self.ip_address, user=self.cfg.user)
+            except Exception as e:
+                self._close_half_open_client()
+                logger.debug('connection_refused_auth_failed_retrying_e', e=e)
+                raise TransportConnectionError(f'Failed to connect to OpenSSH daemon: {e}')
 
     def disconnect(self) -> None:
         """Zero-Leakage teardown (Required by DutTransport Contract)."""
-        if self.is_connected:
-            try:
-                logger.debug('zero_leakage_tearing_down_tcp_socket_to_ip_address', ip_address=self.ip_address)
-                self.conn.close()
-            except Exception as e:
-                logger.debug('teardown_exception_safe_to_ignore_e', e=e)
-        self._close_half_open_client()
+        with self._io_lock:
+            if self.is_connected:
+                try:
+                    logger.debug('zero_leakage_tearing_down_tcp_socket_to_ip_address', ip_address=self.ip_address)
+                    self.conn.close()
+                except Exception as e:
+                    logger.debug('teardown_exception_safe_to_ignore_e', e=e)
+            self._close_half_open_client()
 
 
 
@@ -118,6 +123,7 @@ class EphemeralSSHClient:
             TransportConnectionError: If the SSH socket is severed or drops silently.
             RuntimeError: If check_exit_code is True and the command fails or times out.
         """
+        # No lock around conn.run(): disconnect() from the panic watchdog must be able to close the socket mid-command.
         if not self.is_connected:
             err_msg = 'Cannot execute: SSH socket is disconnected.'
             logger.critical('fatal_err_msg', err_msg=err_msg)
