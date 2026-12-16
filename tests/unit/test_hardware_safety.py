@@ -1,4 +1,5 @@
 import logging
+import os
 import stat
 import tempfile
 import time
@@ -51,3 +52,27 @@ def test_mutex_permission_error_is_fatal_not_private_fallback(monkeypatch):
     with pytest.raises(HostAdapterError, match="chmod 666"):
         with hardware_mutex("pickit_TEST02", timeout_s=1.0):
             pass
+
+
+def test_mutex_refuses_planted_symlink(lock_tmp, tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("secret")
+    victim.chmod(0o600)
+    lock_tmp.mkdir()
+    (lock_tmp / "mes_hw_pickit_EVIL.lock").symlink_to(victim)
+    with pytest.raises(HostAdapterError, match="Refusing"):
+        with hardware_mutex("pickit_EVIL", timeout_s=1.0):
+            pass
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o600
+
+
+def test_mutex_refuses_planted_hardlink(lock_tmp, tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("secret")
+    victim.chmod(0o600)
+    lock_tmp.mkdir()
+    os.link(victim, lock_tmp / "mes_hw_pickit_HARD.lock")
+    with pytest.raises(HostAdapterError, match="single-link"):
+        with hardware_mutex("pickit_HARD", timeout_s=1.0):
+            pass
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o600

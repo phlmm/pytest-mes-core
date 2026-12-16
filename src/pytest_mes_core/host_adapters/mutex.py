@@ -1,5 +1,6 @@
 import os
 import re
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
@@ -55,21 +56,38 @@ def hardware_mutex(resource_name: str, timeout_s: float=60.0) -> Iterator[None]:
     lock_dir = os.path.join(tempfile.gettempdir(), 'mes_locks')
     lock_file = os.path.join(lock_dir, f'mes_hw_{safe_name}.lock')
     # Every user (operator, sudo pytest, MCP server) must lock the SAME file, so never fall back to a private one.
+    # The dir is world-writable, so another local user may plant symlinks/hardlinks here: never follow them,
+    # and only chmod what this uid owns (a planted link must not make a victim file world-writable under sudo).
     try:
         os.makedirs(lock_dir, mode=0o777, exist_ok=True)
-        try:
-            os.chmod(lock_dir, 0o1777)  # sticky: other users cannot delete a held lock file
-        except OSError:
-            pass
-        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o666)
+        dir_st = os.lstat(lock_dir)
+        if not stat.S_ISDIR(dir_st.st_mode):
+            raise HostAdapterError(f'Hardware lock dir {lock_dir} is not a real directory; refusing to use it.')
+        if dir_st.st_uid == os.getuid():
+            try:
+                os.chmod(lock_dir, 0o1777)  # sticky: other users cannot delete a held lock file
+            except OSError:
+                pass
+        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o666)
     except PermissionError as e:
         err_msg = f'Cannot open shared hardware lock {lock_file} ({e}). Run: chmod 666 {lock_file}'
         logger.critical('fatal_err_msg', err_msg=err_msg)
         raise HostAdapterError(err_msg) from e
-    try:
-        os.fchmod(fd, 0o666)  # the umask strips group/other write at creation
-    except OSError:
-        pass
+    except OSError as e:  # ELOOP: the lock path is a symlink
+        err_msg = f'Refusing hardware lock {lock_file}: {e}'
+        logger.critical('fatal_err_msg', err_msg=err_msg)
+        raise HostAdapterError(err_msg) from e
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        os.close(fd)
+        err_msg = f'Refusing hardware lock {lock_file}: not a plain single-link file.'
+        logger.critical('fatal_err_msg', err_msg=err_msg)
+        raise HostAdapterError(err_msg)
+    if st.st_uid == os.getuid():
+        try:
+            os.fchmod(fd, 0o666)  # the umask strips group/other write at creation
+        except OSError:
+            pass
     logger.debug('attempting_to_acquire_os_lock_on_lock_file', lock_file=lock_file)
     t0 = time.perf_counter()
     waiting_logged = False
