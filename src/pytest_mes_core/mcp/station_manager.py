@@ -20,7 +20,7 @@ class StationManager:
     FSM, failover transports, instruments, and kernel watchdog.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._stations: Dict[str, Dict[str, Any]] = {}
 
     def connect(
@@ -28,13 +28,17 @@ class StationManager:
         station_id: str,
         config_path: Path,
         mock_transport: Optional[Any] = None,
-    ) -> dict:
+        image_mode: Optional[str] = None,
+        os_password: Optional[str] = None,
+    ) -> dict[str, Any]:
         """Load configuration and initialize a test station session.
 
         Args:
             station_id: Unique identifier for the station session.
             config_path: Path to the station_env.toml file.
             mock_transport: Optional mock transport for simulation/testing.
+            image_mode: Optional [image_profiles.<mode>] profile name to apply.
+            os_password: Optional root password override for release profiles.
 
         Returns:
             dict containing connection status and initialized hardware details.
@@ -52,6 +56,14 @@ class StationManager:
             with open(config_path, "rb") as f:
                 data = tomllib.load(f)
             config = StationEnvironment.model_validate(data)
+            if image_mode:
+                from pytest_mes_core.plugins.core_config import apply_image_profile
+
+                apply_image_profile(
+                    config,
+                    image_mode=image_mode,
+                    cli_os_password=os_password or None,
+                )
 
             serial = None
             ssh = None
@@ -163,6 +175,7 @@ class StationManager:
             self._stations[station_id] = {
                 "config": config,
                 "config_path": config_path,
+                "image_mode": image_mode or None,
                 "fsm": fsm,
                 "transport": transport,
                 "serial": serial,
@@ -183,6 +196,7 @@ class StationManager:
             return {
                 "station_id": station_id,
                 "state": state_name,
+                "image_mode": image_mode or None,
                 "transport_type": transport_type,
                 "has_fsm": fsm is not None,
                 "has_psu": psu is not None,
@@ -201,7 +215,7 @@ class StationManager:
             logger.exception("Failed to connect station", station_id=station_id, error=str(e))
             return {"error": str(e)}
 
-    def _init_swd(self, config) -> Any:
+    def _init_swd(self, config: Any) -> Any:
         """Initialize MCU SWD/JTAG transport from enabled target config."""
         try:
             for cfg in config.probe_rs_targets.values():
@@ -246,7 +260,7 @@ class StationManager:
                 except Exception:
                     pass
 
-    def _init_psu(self, config) -> Any:
+    def _init_psu(self, config: Any) -> Any:
         """Initialize power supply from config.psu_hardware.
 
         Raises if a required PSU fails, so connect() reports it instead of a station without power control.
@@ -295,7 +309,7 @@ class StationManager:
             logger.warning("PSU initialization failed", error=str(e))
             return None
 
-    def disconnect(self, station_id: str) -> dict:
+    def disconnect(self, station_id: str) -> dict[str, Any]:
         """Disconnect and tear down station resources safely."""
         station = self._stations.pop(station_id, None)
         if not station:
@@ -379,7 +393,7 @@ class StationManager:
             )
         return station
 
-    def list_stations(self) -> list[dict]:
+    def list_stations(self) -> list[dict[str, Any]]:
         """List active station identifiers and current states."""
         res = []
         for sid, s in self._stations.items():
@@ -392,13 +406,14 @@ class StationManager:
                 {
                     "station_id": sid,
                     "state": state_name,
+                    "image_mode": s.get("image_mode"),
                     "transport": type(s["transport"]).__name__ if s.get("transport") else "NONE",
                     "has_psu": s.get("psu") is not None,
                 }
             )
         return res
 
-    def get_status(self, station_id: str) -> dict:
+    def get_status(self, station_id: str) -> dict[str, Any]:
         """Query comprehensive status for a station."""
         s = self.get_station(station_id)
         fsm = s.get("fsm")
@@ -409,6 +424,7 @@ class StationManager:
         status = {
             "station_id": station_id,
             "state": state_name,
+            "image_mode": s.get("image_mode"),
             "transport_type": type(s["transport"]).__name__ if s.get("transport") else "NONE",
             "serial_connected": s["serial"].is_connected if s.get("serial") else False,
             "ssh_connected": s["ssh"].is_connected if s.get("ssh") else False,
@@ -430,7 +446,7 @@ class StationManager:
 
         return status
 
-    def discover(self) -> dict:
+    def discover(self) -> dict[str, Any]:
         """Scan system for serial ports and recovery mode USB devices."""
         serial_ports = sorted(
             glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*") + glob.glob("/dev/serial/by-id/*")

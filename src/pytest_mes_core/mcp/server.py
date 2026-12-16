@@ -5,7 +5,14 @@ from __future__ import annotations
 import base64
 import json
 import posixpath
+import re
 import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +21,7 @@ import structlog
 try:
     from mcp.server.mcpserver import MCPServer
 except ImportError:
-    from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
+    from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[attr-defined,no-redef]
 
 from pytest_mes_core.mcp.station_manager import StationManager
 from pytest_mes_core.transports.base import TransportError, TransportTimeoutError
@@ -39,14 +46,26 @@ manager = StationManager()
 # --- Station Lifecycle ---
 
 @mcp.tool()
-def station_connect(station_id: str, config_path: str) -> dict[str, Any]:
+def station_connect(
+    station_id: str,
+    config_path: str,
+    image_mode: str = "",
+    os_password: str = "",
+) -> dict[str, Any]:
     """Connect to a test station by loading its configuration TOML.
 
     Args:
         station_id: Unique identifier for this station session.
         config_path: Path to station_env.toml file.
+        image_mode: Optional [image_profiles.<mode>] profile (e.g. 'debug', 'release', 'emc-test').
+        os_password: Optional root password override for release profiles.
     """
-    return manager.connect(station_id, Path(config_path))
+    return manager.connect(
+        station_id,
+        Path(config_path),
+        image_mode=image_mode or None,
+        os_password=os_password or None,
+    )
 
 
 @mcp.tool()
@@ -848,16 +867,7 @@ def psu_measure(station_id: str) -> dict[str, Any]:
 
 # --- Provisioning & Flashing ---
 
-@mcp.tool()
-def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") -> dict[str, Any]:
-    """Switch SD-Mux multiplexer routing to 'host', 'dut', or 'off'.
-
-    Args:
-        station_id: Station identifier.
-        mode: Target state ('host', 'dut', or 'off').
-        mux_key: SD-Mux identifier in station config (default: 'factory_media').
-    """
-    station = manager.get_station(station_id)
+def _get_or_init_sd_mux(station: dict[str, Any], mux_key: str) -> tuple[Any, str | None]:
     sd_muxes = station.get("sd_muxes") or {}
     sd_mux = sd_muxes.get(mux_key)
     config = station["config"]
@@ -875,7 +885,7 @@ def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") 
         sd_mux = station["sd_mux"]
     if sd_mux is None:
         if not isinstance(cfg_muxes, dict) or mux_key not in cfg_muxes:
-            return {"error": f"No usb_sd_mux found with key '{mux_key}' in station config"}
+            return None, f"No usb_sd_mux found with key '{mux_key}' in station config"
         from pytest_mes_core.host_adapters.sd_mux import HostUsbSdMuxAdapter
 
         sd_mux = HostUsbSdMuxAdapter(cfg_muxes[mux_key])
@@ -883,6 +893,225 @@ def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") 
         station["sd_muxes"] = sd_muxes
         if mux_key == "factory_media" and not station.get("sd_mux"):
             station["sd_mux"] = sd_mux
+    return sd_mux, None
+
+
+_SAFE_MOUNT_PREFIXES: tuple[str, ...] = ("/run/media/", "/media/")
+
+
+def _stage_tezi_payload_to_sd_mux(sd_mux: Any, tarball_path: Path) -> dict[str, Any]:
+    """Switch SD-Mux to host, stage TEZI payload tarball onto partition 1, and return to DUT."""
+    with sd_mux:
+        dev = sd_mux.cfg.resolved_block_device
+        partition = f"{dev}p1" if re.search(r"(mmcblk|nvme)\d+$", dev) else f"{dev}1"
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not Path(partition).exists():
+            time.sleep(0.25)
+        if not Path(partition).exists():
+            raise FileNotFoundError(f"SD-Mux partition not found: {partition}")
+
+        subprocess.run(["udevadm", "settle", "--timeout=5"], check=False, capture_output=True)
+        fstype = ""
+        info_deadline = time.monotonic() + 5.0
+        while time.monotonic() < info_deadline:
+            info_res = subprocess.run(
+                ["udisksctl", "info", "-b", partition],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            id_type_match = re.search(r"^\s*IdType:\s*(\S+)", info_res.stdout, re.MULTILINE)
+            if id_type_match:
+                fstype = id_type_match.group(1).strip().lower()
+            try:
+                fstype_res = subprocess.run(
+                    ["lsblk", "-no", "FSTYPE", partition],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                lsblk_fs = fstype_res.stdout.strip().lower()
+                if lsblk_fs:
+                    fstype = lsblk_fs
+            except subprocess.CalledProcessError:
+                pass
+            if info_res.returncode == 0 and fstype:
+                break
+            time.sleep(0.25)
+
+        if fstype != "vfat":
+            subprocess.run(["udisksctl", "unmount", "-b", partition], capture_output=True)
+            dev_name = Path(partition).name
+            object_path = f"/org/freedesktop/UDisks2/block_devices/{dev_name}"
+            fmt_res = subprocess.run(
+                [
+                    "gdbus",
+                    "call",
+                    "--system",
+                    "--dest",
+                    "org.freedesktop.UDisks2",
+                    "--object-path",
+                    object_path,
+                    "--method",
+                    "org.freedesktop.UDisks2.Block.Format",
+                    "vfat",
+                    '{"label": <"WORK">}',
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if fmt_res.returncode != 0:
+                raise RuntimeError(f"Failed to format {partition} as vfat: {fmt_res.stderr.strip()}")
+            time.sleep(2.0)
+
+        mnt_res = subprocess.run(["udisksctl", "mount", "-b", partition], capture_output=True, text=True)
+        output_to_parse = f"{mnt_res.stdout} {mnt_res.stderr}"
+        match = re.search(r"\bMounted\s+\S+\s+at\s+(\S+?)\.?\s*$", output_to_parse, re.MULTILINE)
+        if match:
+            mount_point = match.group(1).strip()
+        else:
+            findmnt_res = subprocess.run(
+                ["findmnt", "-n", "-o", "TARGET", partition],
+                capture_output=True,
+                text=True,
+            )
+            if findmnt_res.stdout.strip():
+                mount_point = findmnt_res.stdout.strip().splitlines()[0]
+            else:
+                raise RuntimeError(f"Could not determine mount point for {partition}")
+
+        if not any(mount_point.startswith(p) for p in _SAFE_MOUNT_PREFIXES):
+            raise RuntimeError(f"Refusing to operate outside removable media prefixes: {mount_point}")
+
+        mount_path = Path(mount_point)
+        try:
+            import shutil
+
+            stamp_file = mount_path / ".mes_image_stamp"
+            tarball_stat = tarball_path.stat()
+            current_fingerprint = f"{tarball_stat.st_mtime_ns}:{tarball_stat.st_size}"
+            existing_fingerprint = ""
+            if stamp_file.exists():
+                try:
+                    existing_fingerprint = stamp_file.read_text(encoding="utf-8").strip()
+                except Exception:
+                    pass
+
+            cached = existing_fingerprint == current_fingerprint
+            if not cached:
+                for child in mount_path.iterdir():
+                    if child.name == "lost+found":
+                        continue
+                    try:
+                        if child.is_dir():
+                            shutil.rmtree(child)
+                        else:
+                            child.unlink()
+                    except PermissionError as e:
+                        logger.warning("Skipping purge on SD-Mux entry", path=str(child), error=str(e))
+
+                subprocess.run(
+                    ["tar", "xf", str(tarball_path), "-C", str(mount_path), "--strip-components=1"],
+                    check=True,
+                )
+                stamp_file.write_text(current_fingerprint + "\n", encoding="utf-8")
+
+            for legacy_name in ("devserial.txt", "factory_devserial.txt"):
+                (mount_path / legacy_name).unlink(missing_ok=True)
+            subprocess.run(["sync"], check=True)
+            return {"partition": partition, "tarball": str(tarball_path), "cached": cached}
+        finally:
+            subprocess.run(["udisksctl", "unmount", "-b", partition], check=False, capture_output=True)
+
+
+def _flash_tezi_via_usb_ncm_http(
+    tarball_path: Path,
+    serial: Any,
+    fsm: Any,
+    timeout_s: int,
+    bind_ip: str = "192.168.11.2",
+) -> bool:
+    """Serve an unpacked TEZI feed over USB NCM HTTP and trigger tezictl feed-add install."""
+    if serial is None:
+        return False
+    with tempfile.TemporaryDirectory(prefix="mes_tezi_feed_") as tmpdir_str:
+        feed_dir = Path(tmpdir_str)
+        teziimage_dir = feed_dir / "teziimage"
+        teziimage_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["tar", "xf", str(tarball_path), "-C", str(teziimage_dir), "--strip-components=1"],
+            check=True,
+        )
+
+        image_json_path = teziimage_dir / "image.json"
+        if image_json_path.exists():
+            img_data = json.loads(image_json_path.read_text(encoding="utf-8"))
+            if not img_data.get("autoinstall"):
+                img_data["autoinstall"] = True
+                image_json_path.write_text(json.dumps(img_data, indent=4), encoding="utf-8")
+
+        (feed_dir / "image_list.json").write_text(
+            json.dumps({"config_format": 1, "images": ["teziimage/image.json"]}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        class _QuietFeedHandler(SimpleHTTPRequestHandler):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, directory=str(feed_dir), **kwargs)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        httpd: ThreadingHTTPServer | None = None
+        bind_deadline = time.monotonic() + 20.0
+        last_err: Exception | None = None
+        while time.monotonic() < bind_deadline:
+            try:
+                httpd = ThreadingHTTPServer((bind_ip, 0), _QuietFeedHandler)
+                break
+            except OSError as e:
+                last_err = e
+                time.sleep(0.5)
+        if httpd is None:
+            raise RuntimeError(f"Failed to bind USB NCM TEZI HTTP server on {bind_ip}: {last_err}")
+
+        port = httpd.server_address[1]
+        srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            if not getattr(serial, "is_connected", True) and hasattr(serial, "connect"):
+                serial.connect()
+            serial.write_line(
+                f"tail -n 0 -f /var/volatile/tezi.log & /usr/bin/tezictl feed-add http://{bind_ip}:{port}/image_list.json"
+            )
+            serial.expect(
+                "Flushing buffers and forcefully rebooting...",
+                timeout_s=min(int(timeout_s), 300),
+            )
+            if fsm is not None and hasattr(fsm, "machine"):
+                from pytest_mes_core.state_machine import DutState
+
+                fsm.machine.set_state(DutState.ENERGIZED)
+            return True
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            srv_thread.join(timeout=2.0)
+
+
+@mcp.tool()
+def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") -> dict[str, Any]:
+    """Switch SD-Mux multiplexer routing to 'host', 'dut', or 'off'.
+
+    Args:
+        station_id: Station identifier.
+        mode: Target state ('host', 'dut', or 'off').
+        mux_key: SD-Mux identifier in station config (default: 'factory_media').
+    """
+    station = manager.get_station(station_id)
+    sd_mux, err = _get_or_init_sd_mux(station, mux_key)
+    if err is not None:
+        return {"error": err}
 
     from pytest_mes_core.host_adapters.mutex import hardware_mutex
 
@@ -896,42 +1125,278 @@ def sd_mux_set_mode(station_id: str, mode: str, mux_key: str = "factory_media") 
 
 
 @mcp.tool()
-def flash_tezi(station_id: str, image_path: str = "", tezi_key: str = "os_ram_loader") -> dict[str, Any]:
+def flash_tezi(
+    station_id: str,
+    image_path: str = "",
+    tezi_key: str = "os_ram_loader",
+    image_mode: str = "",
+    payload_uri: str = "",
+    mux_key: str = "factory_media",
+    stage_sd_mux: bool | None = None,
+) -> dict[str, Any]:
     """Flash board via NXP UUU / TI DFU + Toradex Easy Installer.
 
     WARNING: Destructive operation.
 
     Args:
         station_id: Station identifier.
-        image_path: Path to TEZI payload directory. Defaults to tezi_folder_path in station config.
+        image_path: Path to TEZI recovery directory, TEZI tarball, or [image_profiles.<mode>] name.
         tezi_key: Key in tezi_provisioning config (defaults to 'os_ram_loader').
+        image_mode: Optional [image_profiles.<mode>] profile to apply before flashing.
+        payload_uri: Optional TEZI image tarball path or URL override.
+        mux_key: SD-Mux identifier in station config (default: 'factory_media').
+        stage_sd_mux: Stage TEZI payload tarball onto SD-Mux when true/auto.
     """
     station = manager.get_station(station_id)
     config = station["config"]
     if not isinstance(getattr(config, "tezi_provisioning", None), dict) or tezi_key not in config.tezi_provisioning:
         return {"error": f"Tezi key '{tezi_key}' not in station config"}
+
+    config_profiles = getattr(config, "image_profiles", None)
+    selected_mode = image_mode
+    effective_image_path = image_path
+    if not selected_mode and effective_image_path and isinstance(config_profiles, dict):
+        if effective_image_path in config_profiles and not Path(effective_image_path).is_dir():
+            selected_mode = effective_image_path
+            effective_image_path = ""
+
+    if selected_mode:
+        from pytest_mes_core.plugins.core_config import apply_image_profile
+
+        try:
+            apply_image_profile(config, image_mode=selected_mode)
+            station["image_mode"] = selected_mode
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     tezi_cfg = config.tezi_provisioning[tezi_key]
+    effective_payload_uri: Any = payload_uri or getattr(tezi_cfg, "payload_uri", "")
+    if effective_image_path and not Path(effective_image_path).is_dir() and (
+        effective_image_path.endswith((".tar", ".tar.xz", ".tar.gz", ".tgz"))
+        or Path(effective_image_path).is_file()
+    ):
+        if not payload_uri:
+            effective_payload_uri = effective_image_path
+        effective_image_path = ""
 
+    target_path = Path(effective_image_path) if effective_image_path else Path(tezi_cfg.tezi_folder_path)
+
+    tarball_path: Path | None = None
+    if isinstance(effective_payload_uri, str) and effective_payload_uri.strip():
+        from pytest_mes_core.provisioning.secure_fetch import SecureAssetFetcher
+
+        try:
+            expected_sha = getattr(tezi_cfg, "payload_sha256", None)
+            if not isinstance(expected_sha, str):
+                expected_sha = None
+            tarball_path = SecureAssetFetcher.resolve_payload(
+                uri=effective_payload_uri,
+                expected_sha256=expected_sha,
+            )
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    from pytest_mes_core.config.base import StateMachineConfig
+    from pytest_mes_core.provisioning.base import ProvisioningError
     from pytest_mes_core.provisioning.tezi_uuu import UuuTeziProvisioner
+    from pytest_mes_core.state_machine import DutState
+    from pytest_mes_core.transports.base import TransportTimeoutError
+    from pytest_mes_core.transports.failover import FailoverTransport
 
-    target_path = Path(image_path) if image_path else Path(tezi_cfg.tezi_folder_path)
+    fsm = station.get("fsm")
+    serial = station.get("serial")
+    is_real_fsm = fsm is not None and isinstance(getattr(fsm, "cfg", None), StateMachineConfig)
+
+    sd_mux, _ = _get_or_init_sd_mux(station, mux_key)
+    should_stage_sd_mux = stage_sd_mux is True or (
+        stage_sd_mux is None
+        and sd_mux is not None
+        and isinstance(getattr(getattr(sd_mux, "cfg", None), "host_block_device", None), str)
+        and tarball_path is not None
+    )
+
+    staged_sd_info: dict[str, Any] | None = None
+    sd_staging_failed = False
+    if should_stage_sd_mux:
+        if sd_mux is None or tarball_path is None:
+            return {"success": False, "error": "SD-Mux or TEZI tarball is not available for staging"}
+        if fsm is not None and is_real_fsm and getattr(fsm, "state", None) != DutState.POWER_OFF:
+            fsm.power_off()
+        try:
+            staged_sd_info = _stage_tezi_payload_to_sd_mux(sd_mux, tarball_path)
+        except Exception as e:
+            if stage_sd_mux is True:
+                return {"success": False, "error": f"Failed staging TEZI payload to SD-Mux: {e}"}
+            sd_staging_failed = True
+            logger.warning(
+                "SD-Mux staging failed; disabling SD-Mux before recovery for USB NCM HTTP fallback",
+                error=str(e),
+            )
 
     recovery_timeout = getattr(tezi_cfg, "usb_recovery_timeout_s", getattr(tezi_cfg, "recovery_timeout_s", 60))
     flash_timeout = getattr(tezi_cfg, "flash_timeout_s", 720)
-
     provisioner = UuuTeziProvisioner(
         wait_for_recovery_s=recovery_timeout,
         flash_timeout_s=flash_timeout,
     )
+
+    watchdog = station.get("watchdog") or (getattr(serial, "watchdog", None) if serial is not None else None)
+    was_muted = getattr(watchdog, "_muted", False) if watchdog is not None else False
+    if watchdog is not None and hasattr(watchdog, "mute") and not was_muted:
+        watchdog.mute()
+
+    method = "uuu_sd"
     try:
-        success = provisioner.provision(
-            image_path=target_path,
-            serial_client=station.get("serial"),
-            fsm=station.get("fsm"),
-        )
-        return {"success": success}
+        if fsm is not None and is_real_fsm:
+            state_name = fsm.state.name if hasattr(fsm.state, "name") else str(fsm.state)
+            if state_name != "RECOVERY" and not provisioner._is_device_in_recovery():
+                fsm.boot_to_recovery()
+
+        if sd_staging_failed and sd_mux is not None:
+            from pytest_mes_core.host_adapters.mutex import hardware_mutex
+
+            with hardware_mutex(f"sdmux_{sd_mux.cfg.serial_id}", timeout_s=sd_mux.mutex_timeout_s):
+                sd_mux._set_mux_state("off")
+
+        try:
+            success = provisioner.provision(
+                image_path=target_path,
+                serial_client=serial,
+                success_prompt="Flushing buffers and forcefully rebooting...",
+                fsm=fsm,
+            )
+        except ProvisioningError as e:
+            err_msg = str(e)
+            if "No removable media detected" in err_msg and tarball_path is not None and serial is not None:
+                logger.info("SD-Mux media undetected by target; falling back to USB NCM HTTP feed")
+                method = "usb_ncm_http"
+                success = _flash_tezi_via_usb_ncm_http(
+                    tarball_path=tarball_path,
+                    serial=serial,
+                    fsm=fsm,
+                    timeout_s=flash_timeout,
+                )
+            elif (
+                "Timeout waiting for USB Recovery mode" in err_msg
+                and staged_sd_info is not None
+                and is_real_fsm
+                and fsm is not None
+                and serial is not None
+                and sd_mux is not None
+            ):
+                logger.warning("USB recovery timed out after SD staging; falling back to U-Boot SD boot")
+                method = "uboot_sd"
+                fsm.recovery_strategy.release_recovery(fsm)
+                fsm.power_off()
+                sd_mux._set_mux_state("dut")
+                time.sleep(1.0)
+                fsm.energize()
+                serial.disconnect()
+                serial.connect()
+                prompt_pattern = getattr(fsm.cfg, "bootloader_prompt", "Verdin").strip("#").strip()
+                uboot_reached = False
+                for _ in range(50):
+                    serial.raw_write(b"\n")
+                    try:
+                        serial.expect(prompt_pattern, timeout_s=0.2, active_redraw=False)
+                        uboot_reached = True
+                        break
+                    except TransportTimeoutError:
+                        time.sleep(0.1)
+                if not uboot_reached:
+                    return {"success": False, "error": f"Timed out waiting for U-Boot prompt pattern {prompt_pattern!r}"}
+                serial.write_line("run bootcmd_mmc1")
+                serial.expect("Flushing buffers and forcefully rebooting...", timeout_s=flash_timeout)
+                fsm.machine.set_state(DutState.ENERGIZED)
+                success = True
+            else:
+                return {"success": False, "error": err_msg}
+
+        out: dict[str, Any] = {"success": bool(success), "method": method}
+        if selected_mode:
+            out["image_mode"] = selected_mode
+        if staged_sd_info is not None:
+            out["staged_sd_mux"] = staged_sd_info
+        return out
     except Exception as e:
         return {"success": False, "error": str(e)}
+    finally:
+        if watchdog is not None and hasattr(watchdog, "unmute") and not was_muted:
+            watchdog.unmute()
+        if serial is not None and not getattr(serial, "is_connected", True) and hasattr(serial, "connect"):
+            try:
+                serial.connect()
+            except Exception:
+                pass
+        transport = station.get("transport")
+        ssh = station.get("ssh")
+        if isinstance(transport, FailoverTransport) and (ssh is None or not getattr(ssh, "is_connected", False)):
+            transport.is_failed_over = True
+
+
+@mcp.tool()
+def flash_microchip(
+    station_id: str,
+    target_key: str = "pic18_coprocessor",
+    firmware_path: str = "",
+) -> dict[str, Any]:
+    """Flash Microchip PIC firmware via IPECMD or pk2cmd using [microchip_targets.<key>].
+
+    WARNING: Destructive operation.
+    """
+    station = manager.get_station(station_id)
+    config = station["config"]
+    microchip_targets = getattr(config, "microchip_targets", None)
+    if not isinstance(microchip_targets, dict) or target_key not in microchip_targets:
+        return {"success": False, "error": f"Microchip target '{target_key}' not in station config"}
+
+    cfg = microchip_targets[target_key]
+    if not getattr(cfg, "enabled", True):
+        return {"success": False, "error": f"Microchip target '{target_key}' is disabled"}
+
+    fw_path = Path(firmware_path) if firmware_path else Path(cfg.firmware_path)
+    if not fw_path.exists():
+        return {"success": False, "error": f"Firmware file not found: {fw_path}"}
+
+    fsm = station.get("fsm")
+    if fsm is not None:
+        fsm.power_off()
+
+    from pytest_mes_core.host_adapters.microchip import HostPickitAdapter
+    from pytest_mes_core.provisioning.microchip import MicrochipIpeProvisioner
+    from pytest_mes_core.provisioning.pk2cmd import Pk2cmdProvisioner
+
+    try:
+        pickit = HostPickitAdapter(tool_serial=cfg.tool_serial, mutex_timeout_s=cfg.mutex_timeout_s)
+        provisioner: MicrochipIpeProvisioner | Pk2cmdProvisioner
+        if cfg.flasher == "pk2cmd":
+            provisioner = Pk2cmdProvisioner(
+                pickit_adapter=pickit,
+                pk2cmd_path=cfg.pk2cmd_path,
+                device=cfg.device,
+                timeout_s=cfg.flash_timeout_s,
+                extra_flags=cfg.extra_flags,
+            )
+        else:
+            provisioner = MicrochipIpeProvisioner(
+                pickit_adapter=pickit,
+                ipecmd_path=cfg.ipecmd_path,
+                device=cfg.device,
+                timeout_s=cfg.flash_timeout_s,
+                extra_flags=cfg.extra_flags,
+            )
+
+        with pickit.lock_usb_bus():
+            success = provisioner.provision(fw_path)
+        return {
+            "success": bool(success),
+            "target_key": target_key,
+            "flasher": cfg.flasher,
+            "device": cfg.device,
+            "firmware_path": str(fw_path),
+        }
+    except Exception as e:
+        return {"success": False, "target_key": target_key, "flasher": cfg.flasher, "error": str(e)}
 
 
 @mcp.tool()
@@ -1151,6 +1616,7 @@ def main() -> None:
     """Main CLI entrypoint for pytest-mes-mcp."""
     import atexit
 
+    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
     atexit.register(manager.disconnect_all)
     try:
         mcp.run()

@@ -591,3 +591,228 @@ def test_tezi_provisioner_mutes_and_unmutes_watchdog(tmp_path: Path, monkeypatch
 
     prov.provision(image_path=tezi_dir, serial_client=mock_serial)
     assert calls == ["mute", "unmute"]
+
+
+def test_station_connect_applies_image_profile_and_rejects_unknown(tmp_path: Path):
+    toml_path = tmp_path / "station_profiles.toml"
+    toml_path.write_text(
+        """
+[station_meta]
+facility = "bench"
+jig_id = "JIG-01"
+
+[telemetry]
+enabled = false
+
+[state_machine]
+enabled = false
+
+[tezi_provisioning.os_ram_loader]
+enabled = true
+tezi_folder_path = "/opt/tezi/recovery"
+payload_uri = "/opt/images/debug-Tezi.tar"
+
+[image_profiles.emc-test]
+payload_uri = "/opt/images/evse-image-emc-test-Tezi.tar"
+immutable_rootfs = false
+storage_data_encrypted = ""
+require_password = false
+"""
+    )
+
+    mgr = StationManager()
+    res = mgr.connect(
+        "st_emc",
+        toml_path,
+        mock_transport=MockTransport(),
+        image_mode="emc-test",
+    )
+    try:
+        assert "error" not in res
+        assert res["image_mode"] == "emc-test"
+        st = mgr.get_station("st_emc")
+        assert (
+            st["config"].tezi_provisioning["os_ram_loader"].payload_uri
+            == "/opt/images/evse-image-emc-test-Tezi.tar"
+        )
+        assert mgr.get_status("st_emc")["image_mode"] == "emc-test"
+    finally:
+        mgr.disconnect("st_emc")
+
+    res_bad = mgr.connect(
+        "st_bad",
+        toml_path,
+        mock_transport=MockTransport(),
+        image_mode="unknown",
+    )
+    assert "error" in res_bad
+
+
+def test_flash_tezi_profile_resolution_and_usb_ncm_fallback(monkeypatch, tmp_path: Path):
+    import tarfile
+
+    from pytest_mes_core.config import StationEnvironment
+    from pytest_mes_core.mcp.server import flash_tezi
+    from pytest_mes_core.provisioning.base import ProvisioningError
+
+    tarball = tmp_path / "emc-Tezi.tar"
+    payload_file = tmp_path / "image.json"
+    payload_file.write_text('{"autoinstall": false}\n')
+    with tarfile.open(tarball, "w") as tf:
+        tf.add(payload_file, arcname="emc/image.json")
+
+    tezi_dir = tmp_path / "recovery"
+    tezi_dir.mkdir()
+
+    bom = StationEnvironment.model_validate(
+        {
+            "station_meta": {"facility": "bench", "jig_id": "JIG-01"},
+            "tezi_provisioning": {
+                "os_ram_loader": {
+                    "enabled": True,
+                    "tezi_folder_path": str(tezi_dir),
+                    "payload_uri": "/opt/images/debug-Tezi.tar",
+                }
+            },
+            "image_profiles": {
+                "emc-test": {
+                    "payload_uri": str(tarball),
+                    "immutable_rootfs": False,
+                    "storage_data_encrypted": "",
+                    "require_password": False,
+                }
+            },
+        }
+    )
+
+    mock_serial = MagicMock()
+    mock_serial.is_connected = False
+    mock_serial.watchdog = None
+    mock_fsm = MagicMock()
+
+    manager._stations["st_emc_flash"] = {
+        "config": bom,
+        "fsm": mock_fsm,
+        "serial": mock_serial,
+        "transport": mock_serial,
+        "watchdog": None,
+    }
+
+    def _fail_media(self, **kwargs):
+        raise ProvisioningError(
+            "No removable media detected (e.g. USB-SD-Mux is missing or not fully plugged in)!"
+        )
+
+    monkeypatch.setattr("pytest_mes_core.provisioning.tezi_uuu.UuuTeziProvisioner.provision", _fail_media)
+    monkeypatch.setattr("pytest_mes_core.mcp.server._flash_tezi_via_usb_ncm_http", lambda **kw: True)
+
+    res = flash_tezi("st_emc_flash", image_path="emc-test")
+    assert res["success"] is True
+    assert res["method"] == "usb_ncm_http"
+    assert mock_serial.connect.called
+
+
+def test_flash_microchip_ipecmd_and_pk2cmd(monkeypatch, tmp_path: Path):
+    from pytest_mes_core.config import StationEnvironment
+    from pytest_mes_core.mcp.server import flash_microchip
+
+    fw = tmp_path / "bl.hex"
+    fw.write_text(":00000001FF\n")
+
+    bom = StationEnvironment.model_validate(
+        {
+            "station_meta": {"facility": "bench", "jig_id": "JIG-01"},
+            "microchip_targets": {
+                "pic_ipe": {
+                    "flasher": "ipecmd",
+                    "device": "18F57Q43",
+                    "tool_serial": "BUR1",
+                    "firmware_path": str(fw),
+                },
+                "pic_pk2": {
+                    "flasher": "pk2cmd",
+                    "pk2cmd_path": "pk2cmd",
+                    "extra_flags": ["-A3.3"],
+                    "device": "18F57Q43",
+                    "tool_serial": "BUR2",
+                    "firmware_path": str(fw),
+                },
+            },
+        }
+    )
+
+    mock_fsm = MagicMock()
+    manager._stations["st_mchp"] = {
+        "config": bom,
+        "fsm": mock_fsm,
+        "transport": MagicMock(),
+    }
+
+    mock_pickit = MagicMock()
+    monkeypatch.setattr("pytest_mes_core.host_adapters.microchip.HostPickitAdapter", lambda **kw: mock_pickit)
+    monkeypatch.setattr("pytest_mes_core.provisioning.microchip.MicrochipIpeProvisioner.provision", lambda self, p: True)
+    monkeypatch.setattr("pytest_mes_core.provisioning.pk2cmd.Pk2cmdProvisioner.provision", lambda self, p: True)
+
+    res_ipe = flash_microchip("st_mchp", target_key="pic_ipe")
+    assert res_ipe["success"] is True
+    assert res_ipe["flasher"] == "ipecmd"
+
+    res_pk2 = flash_microchip("st_mchp", target_key="pic_pk2")
+    assert res_pk2["success"] is True
+    assert res_pk2["flasher"] == "pk2cmd"
+    assert mock_fsm.power_off.called
+
+
+def test_stage_tezi_payload_waits_for_udev_and_udisks2(monkeypatch, tmp_path: Path):
+    import subprocess
+
+    from pytest_mes_core.mcp import server
+
+    part = tmp_path / "sdb1"
+    part.write_text("")
+    tarball = tmp_path / "emc-Tezi.tar"
+    tarball.write_bytes(b"fake-tar")
+    mnt_dir = tmp_path / "mnt"
+    mnt_dir.mkdir()
+    stat = tarball.stat()
+    (mnt_dir / ".mes_image_stamp").write_text(f"{stat.st_mtime_ns}:{stat.st_size}\n", encoding="utf-8")
+
+    mock_mux = MagicMock()
+    mock_mux.cfg.resolved_block_device = str(tmp_path / "sdb")
+
+    calls: list[list[str]] = []
+    info_attempts = 0
+
+    def _fake_run(cmd, *args, **kwargs):
+        nonlocal info_attempts
+        calls.append(list(cmd))
+        if cmd[:2] == ["udevadm", "settle"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[:3] == ["udisksctl", "info", "-b"]:
+            info_attempts += 1
+            if info_attempts == 1:
+                return subprocess.CompletedProcess(cmd, 1, "", "Object does not exist")
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                "  /org/freedesktop/UDisks2/block_devices/sdb1:\n    IdType:             vfat\n",
+                "",
+            )
+        if cmd[:3] == ["lsblk", "-no", "FSTYPE"]:
+            return subprocess.CompletedProcess(cmd, 0, "vfat\n" if info_attempts >= 2 else "\n", "")
+        if cmd[:2] == ["gdbus", "call"]:
+            raise AssertionError("Block.Format must not run when UDisks2 reports vfat after settling")
+        if cmd[:3] == ["udisksctl", "mount", "-b"]:
+            return subprocess.CompletedProcess(cmd, 0, f"Mounted {part} at {mnt_dir}.\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(server.subprocess, "run", _fake_run)
+    monkeypatch.setattr(server.time, "sleep", lambda _: None)
+    if hasattr(server, "_SAFE_MOUNT_PREFIXES"):
+        monkeypatch.setattr(server, "_SAFE_MOUNT_PREFIXES", (str(tmp_path),))
+
+    res = server._stage_tezi_payload_to_sd_mux(mock_mux, tarball)
+    assert res["cached"] is True
+    assert any(c[:2] == ["udevadm", "settle"] for c in calls)
+    assert sum(1 for c in calls if c[:3] == ["udisksctl", "info", "-b"]) >= 2
+    assert not any(c[0] == "gdbus" for c in calls)

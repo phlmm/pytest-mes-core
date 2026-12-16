@@ -173,10 +173,10 @@ Typical workflow:
 4. Execute board commands, file I/O, or protocol validators (`board_run`, `manifest_harvest`, `validate_*`, `kernel_dmesg`, `i2c_*`, `uboot_*`).
 5. Call `station_disconnect(station_id="bench1")` to power off the PSU, restore SD-Mux routing to `"dut"`, and close transports cleanly.
 
-### MCP Tools (49 Tools)
+### MCP Tools (50 Tools)
 
 **Station Lifecycle**
-- `station_connect(station_id, config_path)`: Load TOML config and open transports, PSU, SWD probe, FSM, SD-Mux, and watchdog.
+- `station_connect(station_id, config_path, image_mode="", os_password="")`: Load TOML config (with optional `[image_profiles.<mode>]`) and open transports, PSU, SWD probe, FSM, SD-Mux, and watchdog.
 - `station_disconnect(station_id)`: Stop watchdog, turn off PSU output, switch SD-Mux to `"dut"`, disconnect SWD and transports.
 - `station_list()`: List connected station IDs, FSM states, transports, and PSU flags.
 - `station_status(station_id)`: Return FSM state, transport type, connection flags, PSU V/I, and watchdog panic state.
@@ -227,7 +227,8 @@ Typical workflow:
 
 **Provisioning and Flashing**
 - `sd_mux_set_mode(station_id, mode, mux_key="factory_media")`: Switch USB-SD-Mux to `"host"`, `"dut"`, or `"off"`.
-- `flash_tezi(station_id, image_path="", tezi_key="os_ram_loader")`: Push TEZI image over NXP UUU / TI DFU and tail install UART logs.
+- `flash_tezi(station_id, image_path="", tezi_key="os_ram_loader", image_mode="", payload_uri="", mux_key="factory_media", stage_sd_mux=None)`: Stage TEZI payload onto SD-Mux if available, enter recovery, push TEZI over NXP UUU / TI DFU, and fall back to USB NCM HTTP feed when removable media is undetected.
+- `flash_microchip(station_id, target_key="pic18_coprocessor", firmware_path="")`: Flash Microchip PIC targets via `ipecmd` or `pk2cmd` under the hardware USB bus mutex.
 - `flash_mcu(station_id, firmware_path, base_address=0x08000000)`: Flash `.bin`/`.hex`/`.elf` onto MCU via SWD/JTAG (`probe-rs`, `pyOCD`, `OpenOCD`).
 
 **U-Boot Shell**
